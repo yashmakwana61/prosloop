@@ -1,0 +1,371 @@
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+import integrations
+import pipeline as p
+import providers
+import mailbox_verifier
+
+PORT = int(os.getenv('SALES_PORT', '8000'))
+ORIGIN = os.getenv('SALES_ORIGIN', f'http://127.0.0.1:{PORT}')
+HOST = urlsplit(ORIGIN).netloc
+REDIRECT = ORIGIN + '/oauth/callback'
+LIVE = os.getenv('SALES_LIVE') == '1'
+def google_ready():
+    return bool(os.getenv('GOOGLE_CLIENT_ID') and os.getenv('GOOGLE_CLIENT_SECRET'))
+CSRF = secrets.token_urlsafe(32)
+LOCKS = [threading.Lock() for _ in range(257)]
+ROOT = Path(__file__).resolve().parent
+
+
+def workspace_lock(path=None):
+    return LOCKS[hash(str(Path(path or p.database_path()).resolve())) % len(LOCKS)]
+
+
+def public(state):
+    boxes = p.mailboxes(state)
+    date = datetime.now(timezone.utc).date().isoformat()
+    usage = p.daily_usage(state, date)
+    return {**{key: state[key] for key in ('profile', 'campaign', 'prospects', 'sender', 'notice')},
+            'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
+                           'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
+                           'last_sync': box.get('last_sync')}
+                          for key, box in boxes.items()],
+            'sending': p.sending_settings(state), 'next_sender': p.selected_mailbox(state),
+            'scheduler_at': state.get('scheduler_at'),
+            'daily_send_attempts': sum(usage.values()),
+            'booking': {key: state.get('calendly', {}).get(key) for key in ('enabled', 'last_received')},
+            'board_order': state.get('board_order', []),
+            'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': bool(os.getenv('HUNTER_API_KEY')) or mailbox_verifier.available(),
+            'research': bool(os.getenv('HUNTER_API_KEY')),
+            'integrations': {'plan': integrations.plan(), 'usage': integrations.usage(state),
+                             'ai_configured': bool(os.getenv('OPENAI_API_KEY'))} if ORIGIN.startswith('https://') else None}
+
+
+def fields(data, keys):
+    result = {key: str(data.get(key, '')).strip() for key in keys}
+    if not all(result.values()) or any(len(s) > 2500 for s in result.values()):
+        raise ValueError('Complete every field with no more than 2,500 characters.')
+    return result
+
+
+def bounded(data, key, low, high):
+    value = int(data[key])
+    if not low <= value <= high:
+        raise ValueError(f'{key} must be between {low} and {high}.')
+    return value
+
+
+def change(state, path, data):
+    if path == '/api/profile':
+        profile = fields(data, ('website', 'company', 'profile', 'market', 'booking'))
+        for key in ('website', 'booking'):
+            url = urlsplit(profile[key])
+            if url.scheme != 'https' or not url.hostname or url.username or any(c.isspace() for c in profile[key]):
+                raise ValueError('Website and booking link must be complete HTTPS URLs.')
+        state['profile'] = profile
+    elif path == '/api/campaign':
+        state['campaign'] = dict(geo=fields(data, ('geo',))['geo'], count=bounded(data, 'count', 1, 20),
+                                 daily=bounded(data, 'daily', 1, 25), cap=bounded(data, 'cap', 0, 5))
+    elif path == '/api/demo':
+        if not state['profile'] or not state['campaign']['geo']:
+            raise ValueError('Save company onboarding and campaign settings first.')
+        p.add(state, p.demo_prospects(state['campaign'], state['profile']))
+    elif path == '/api/tick':
+        p.tick(state, LIVE)
+    elif path == '/api/mailbox':
+        boxes = p.mailboxes(state)
+        key = data.get('id')
+        if not isinstance(key, str) or key not in boxes:
+            raise ValueError('Choose a mailbox in this workspace.')
+        name, signature = str(data.get('name', '')).strip(), str(data.get('signature', '')).strip()
+        if len(name) > 100 or '\r' in name or '\n' in name or len(signature) > 2000:
+            raise ValueError('Use a single-line sender name and a signature under 2,001 characters.')
+        markup = p.clean_email_bodies([data.get('signature_html', '')], 1)[0] if signature else ''
+        boxes[key].update(name=name, signature=signature, signature_html=markup,
+                          daily=bounded(data, 'daily', 1, 25), paused=data.get('paused') is True)
+    elif path == '/api/sending':
+        mode, accounts = data.get('mode'), data.get('accounts')
+        boxes = p.mailboxes(state)
+        if mode not in ('single', 'rotate') or not isinstance(accounts, list) or any(
+                not isinstance(key, str) or key not in boxes for key in accounts):
+            raise ValueError('Choose mailboxes from this workspace.')
+        accounts = list(dict.fromkeys(accounts))
+        if (mode == 'single' and len(accounts) != 1) or (mode == 'rotate' and len(accounts) < 2):
+            raise ValueError('Choose one mailbox for single-sender mode or at least two for distribution.')
+        state['sending'] = {'mode': mode, 'accounts': accounts}
+    else:
+        prospect = next((row for row in state['prospects'] if row['id'] == data.get('id')), None)
+        if not prospect:
+            raise ValueError('Prospect was not found.')
+        if path == '/api/test-send':
+            p.send_test(state, prospect, data)
+        elif path == '/api/reconcile':
+            p.reconcile_send(state, prospect, retry=data.get('retry') is True)
+        elif path == '/api/ai-draft' and ORIGIN.startswith('https://'):
+            integrations.ai_draft(state, integrations.get_draft(state, prospect['id']))
+        elif path == '/api/draft':
+            integrations.save_draft(state, integrations.get_draft(state, prospect['id']), data.get('subject'),
+                                    data.get('draft'), data.get('followups'), data.get('delays'), data.get('html_bodies'),
+                                    data.get('signature_enabled'))
+        elif path == '/api/queue':
+            p.queue(state, prospect, data, LIVE, time.time())
+        elif path == '/api/verify' and not prospect['demo'] and prospect['status'] == 'Draft':
+            result = providers.verify_email(prospect['email'])
+            prospect['verification'] = result
+            if result == 'opted_out':
+                p.apply_reply(prospect, 'Opted out')
+            elif result == 'invalid':
+                p.apply_reply(prospect, 'Bounced', 'Hunter reported this mailbox as invalid.')
+        elif path == '/api/reply' and prospect['demo'] and prospect['sent']:
+            reply = fields(data, ('reply',))['reply']
+            p.apply_reply(prospect, p.classify(reply, data.get('bounce') is True), reply)
+        elif path == '/api/stop':
+            category = data.get('category')
+            if category not in {'Meeting booked', 'Opted out', 'Rejected', 'Bounced'}:
+                raise ValueError('Choose a valid outcome.')
+            p.apply_reply(prospect, category)
+        elif path == '/api/board-move':
+            if prospect['status'] != data.get('status'):
+                raise ValueError('This prospect changed while you were moving it. Refresh and try again.')
+            category = data.get('category')
+            if category is not None:
+                if category not in {'Meeting booked', 'Opted out', 'Rejected', 'Bounced'} or prospect['status'] in {
+                        'Meeting booked', 'Opted out', 'Rejected', 'Bounced'}:
+                    raise ValueError('This prospect cannot move to that status.')
+                p.apply_reply(prospect, category, prospect.get('reply', ''))
+            ids = [row['id'] for row in state['prospects']]
+            current = set(ids)
+            order = dict.fromkeys(key for key in state.get('board_order', []) if key in current)
+            order.update(dict.fromkeys(ids))
+            order = [key for key in order if key != prospect['id']]
+            anchor = data.get('anchor')
+            if anchor is not None and anchor not in order:
+                raise ValueError('The drop target changed. Refresh and try again.')
+            index = order.index(anchor) + (data.get('after') is True) if anchor is not None else len(order)
+            order.insert(index, prospect['id'])
+            state['board_order'] = order
+        else:
+            raise ValueError('Action unavailable.')
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        # OAuth codes and query parameters stay out of logs.
+        pass
+
+    def respond(self, status, data=b'', kind='application/json; charset=utf-8', location=None, extra=None):
+        if not isinstance(data, bytes):
+            data = json.dumps(data).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        if 'Referrer-Policy' not in (extra or {}):
+            self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com https://claude.ai")
+        if location:
+            self.send_header('Location', location)
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def valid_host(self):
+        return self.headers.get('Host') == HOST
+
+    def do_GET(self):
+        if not self.valid_host():
+            return self.respond(403, {'error': 'Use the 127.0.0.1 address from the terminal.'})
+        url = urlsplit(self.path)
+        asset = {'/': ('index.html', 'text/html'), '/workspace': ('index.html', 'text/html'),
+                 '/welcome': ('landing.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
+                 '/style.css': ('style.css', 'text/css'),
+                 '/theme.js': ('theme.js', 'application/javascript'),
+                 '/vendor/quill.js': ('vendor/quill.js', 'application/javascript'),
+                 '/vendor/quill.snow.css': ('vendor/quill.snow.css', 'text/css'),
+                 '/google-g.png': ('google-g.png', 'image/png')}.get(url.path)
+        if asset:
+            return self.respond(200, (ROOT / asset[0]).read_bytes(), asset[1] + '; charset=utf-8')
+        if url.path == '/api/state':
+            with workspace_lock():
+                return self.respond(200, public(p.load()))
+        if url.path == '/oauth/callback':
+            with workspace_lock():
+                state = p.load()
+                params = parse_qs(url.query)
+                reference, created, *mailbox_hint = state.get('oauth') or ('', 0)
+                supplied = params.get('state', [''])[0]
+                if not reference or not secrets.compare_digest(reference, supplied) or time.time() - created > 600:
+                    return self.respond(400, {'error': 'Gmail connection request expired or does not match.'})
+                state['oauth'] = ''
+                try:
+                    token = providers.exchange(code=params['code'][0], redirect_uri=REDIRECT, grant_type='authorization_code')
+                    if not set(providers.SCOPES).issubset(token.get('scope', '').split()) or not token.get('refresh_token'):
+                        raise ValueError('Allow both Gmail permissions and offline access.')
+                    sender = providers.gmail(token['access_token'], 'profile')['emailAddress']
+                    if mailbox_hint and mailbox_hint[0] and mailbox_hint[0] != sender.lower():
+                        raise ValueError('Choose the same Gmail address to reconnect this mailbox.')
+                    p.connect_mailbox(state, sender, dict(token, expires=time.time() + token['expires_in']))
+                    state['notice'] = 'Gmail connected.'
+                except ValueError as error:
+                    state['notice'] = str(error)
+                except (KeyError, RuntimeError):
+                    state['notice'] = 'Gmail could not be connected. Check your OAuth setup and grant both permissions.'
+                p.save(state)
+            return self.respond(303, location='/')
+        self.respond(404, {'error': 'Page not found.'})
+
+    def booking_event(self):
+        secret = os.getenv('BOOKING_WEBHOOK_SECRET')
+        timestamp = self.headers.get('X-Booking-Timestamp', '')
+        signature = self.headers.get('X-Booking-Signature', '')
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not secret or abs(time.time() - int(timestamp)) > 300 or not 0 < size <= 4096:
+                return self.respond(403, {'error': 'Booking event could not be authenticated.'})
+            body = self.rfile.read(size)
+            expected = hmac.new(secret.encode(), timestamp.encode() + b'.' + body, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(expected, signature):
+                return self.respond(403, {'error': 'Booking event could not be authenticated.'})
+            data = json.loads(body)
+            if not isinstance(data, dict) or data.get('event') != 'booking.confirmed':
+                raise ValueError('Expected a booking.confirmed event.')
+            email = fields(data, ('email',))['email'].lower()
+            with workspace_lock():
+                state = p.load()
+                for prospect in state['prospects']:
+                    if not prospect['demo'] and prospect['email'] == email:
+                        p.apply_reply(prospect, 'Meeting booked', 'Confirmed by booking integration.')
+                p.save(state)
+            self.respond(200, {'received': True})
+        except (ValueError, TypeError):
+            self.respond(400, {'error': 'Invalid booking event.'})
+
+    def do_POST(self):
+        if self.valid_host() and self.path == '/webhooks/booking':
+            return self.booking_event()
+        if not self.valid_host() or self.headers.get('Origin') != ORIGIN or not secrets.compare_digest(
+                self.headers.get('X-Sales-Token', ''), CSRF):
+            return self.respond(403, {'error': 'Open this app directly and reload the page.'})
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            limit = 640 * 1024 if self.path in {'/api/draft', '/api/queue'} else 128 * 1024 if self.path == '/api/test-send' else 65536
+            if not 0 < size <= limit:
+                raise ValueError('Invalid request size.')
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError('Invalid request.')
+            path = urlsplit(self.path).path
+            if path == '/api/verify' and not os.getenv('HUNTER_API_KEY') and mailbox_verifier.available():
+                with workspace_lock():
+                    state = p.load()
+                    prospect = integrations.get_draft(state, data.get('id'))
+                    if prospect['demo']:
+                        raise ValueError('Choose a real prospect.')
+                    email = prospect['email']
+                    if (prospect.get('bouncer_check') in ('deliverable', 'undeliverable', 'risky', 'unknown')
+                            and time.time() - prospect.get('mailbox_checked_at', 0) < 900):
+                        return self.respond(200, public(state))
+                result, bouncer = mailbox_verifier.verify_with_fallback(email)
+                with workspace_lock():
+                    state = p.load()
+                    prospect = integrations.get_draft(state, data.get('id'))
+                    if prospect['email'] != email:
+                        raise ValueError('The email address changed. Verify it again.')
+                    prospect.update(mailbox_check=result, bouncer_check=bouncer, mailbox_checked_at=int(time.time()))
+                    if bouncer == 'deliverable':
+                        prospect['verification'] = 'valid'
+                    elif bouncer == 'undeliverable':
+                        prospect['verification'] = 'invalid'
+                    p.save(state)
+                return self.respond(200, public(state))
+            if path == '/api/research' and ORIGIN.startswith('https://'):
+                with workspace_lock():
+                    matches = integrations.find(p.load())
+                return self.respond(200, {'message': f'Research returned {len(matches)} verified prospects.'})
+            if path == '/api/research':
+                with workspace_lock():
+                    before = p.load()
+                if not before['profile'] or not before['campaign']['geo']:
+                    raise ValueError('Save company onboarding and campaign settings first.')
+                prospects = providers.research(before['profile'], before['campaign'], {r['email'] for r in before['prospects']})
+                with workspace_lock():
+                    state = p.load()
+                    p.add(state, prospects)
+                    p.save(state)
+                return self.respond(200, {'message': f'Research returned {len(prospects)} verified prospects.'})
+            with workspace_lock():
+                state = p.load()
+                if path == '/api/google-client':
+                    if google_ready():
+                        raise ValueError('Google OAuth is already configured.')
+                    web = data.get('web')
+                    if not isinstance(web, dict):
+                        raise ValueError('Choose a Google OAuth credentials file for a Web application.')
+                    credentials = fields(web, ('client_id', 'client_secret'))
+                    if not credentials['client_id'].endswith('.apps.googleusercontent.com'):
+                        raise ValueError('This is not a Google OAuth client ID.')
+                    redirects = web.get('redirect_uris', [])
+                    if not isinstance(redirects, list) or REDIRECT not in redirects:
+                        raise ValueError(f'Register {REDIRECT} as an authorized redirect URI and download the updated JSON.')
+                    state['google_client'] = credentials
+                    p.save(state)
+                    os.environ.update(GOOGLE_CLIENT_ID=credentials['client_id'],
+                                      GOOGLE_CLIENT_SECRET=credentials['client_secret'])
+                    return self.respond(200, public(state))
+                if path == '/api/connect':
+                    if not google_ready():
+                        raise ValueError('Configure Google OAuth credentials first.')
+                    reference = secrets.token_urlsafe(32)
+                    mailbox = data.get('mailbox', '')
+                    if not isinstance(mailbox, str) or (mailbox and mailbox not in p.mailboxes(state)):
+                        raise ValueError('Choose a mailbox in this workspace.')
+                    state['oauth'] = [reference, time.time(), mailbox]
+                    p.save(state)
+                    query = dict(client_id=os.environ['GOOGLE_CLIENT_ID'], redirect_uri=REDIRECT,
+                                           scope=' '.join(providers.SCOPES), state=reference, access_type='offline',
+                                           prompt='consent select_account', response_type='code')
+                    if mailbox:
+                        query['login_hint'] = mailbox
+                    return self.respond(200, {'redirect': 'https://accounts.google.com/o/oauth2/v2/auth?' + urlencode(query)})
+                state['notice'] = ''
+                change(state, path, data)
+                p.save(state)
+                self.respond(200, public(state))
+        except (KeyError, ValueError, RuntimeError) as error:
+            self.respond(400, {'error': str(error)})
+
+
+def scheduler():
+    while True:
+        time.sleep(30)
+        with workspace_lock():
+            state = p.load()
+            try:
+                p.tick(state, LIVE)
+            except (ValueError, RuntimeError, KeyError) as error:
+                state['notice'] = f'Inbox sync paused sending. {error}'
+                p.save(state)
+
+
+if __name__ == '__main__':
+    stored_client = p.load().get('google_client')
+    if stored_client and not google_ready():
+        os.environ.update(GOOGLE_CLIENT_ID=stored_client['client_id'],
+                          GOOGLE_CLIENT_SECRET=stored_client['client_secret'])
+    server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
+    threading.Thread(target=scheduler, daemon=True).start()
+    print(f'Sales Agent at {ORIGIN} ({"live authorization enabled" if LIVE else "draft/test mode"})', flush=True)
+    server.serve_forever()
+

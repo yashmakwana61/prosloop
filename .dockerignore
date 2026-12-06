@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+__pycache__
+*.sqlite*
+*.db*
+*.pem
+*.key
+*.p8
+.venv
+data
+backups

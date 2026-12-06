@@ -1,0 +1,485 @@
+"""Single-operator sales pipeline and durable scheduler."""
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from collections.abc import Callable
+from contextlib import closing
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from email.utils import make_msgid
+from html import escape
+from html.parser import HTMLParser
+from urllib.parse import urlsplit
+
+import providers
+
+DATABASE = ContextVar('database', default=None)
+
+
+def database_path():
+    return DATABASE.get() or os.getenv('SALES_DB', 'sales.sqlite3')
+
+
+DAY = 86400
+STOPS = {'Opted out', 'Rejected', 'Bounced', 'Cap reached', 'Meeting booked'}
+READY = {'Queued', 'Waiting'}
+
+
+def classify(text, bounce=False):
+    if bounce:
+        return 'Bounced'
+    text = re.split(r'(?im)^\s*>|^On .+ wrote:|^-----Original Message-----|^From:', text, maxsplit=1)[0].lower()
+    if re.search(r'unsubscribe|opt[ -]out|remove me|stop (emailing|contacting|sending)|do not (email|contact|send)|don.t (email|contact|send)|no (more|further) emails|take me off', text):
+        return 'Opted out'
+    if re.search(r'not interested|no thanks|no thank you|not a fit|please pass|we.ll pass|decline|not (?:moving|going) (?:forward|ahead)', text):
+        return 'Rejected'
+    if re.search(r'\b(?:haven.t|not|never|can.t|cannot)\b.{0,30}\bbooked\b|\bbooked (?:up|out|solid)\b', text):
+        return 'Reply to review'
+    if re.search(r'\b(?:i|we)(?:.ve| have)?\s+(?:just )?booked (?:a|the|my|our) (?:call|meeting|time|slot)\b|\b(?:meeting|call) (?:is )?(?:confirmed|booked)\b', text):
+        return 'Meeting booked'
+    return 'Reply to review'
+
+
+def load():
+    with closing(sqlite3.connect(database_path())) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
+        row = db.execute('SELECT data FROM workspace WHERE id=1').fetchone()
+    return json.loads(row[0]) if row else {
+        'profile': {}, 'campaign': {'count': 5, 'geo': '', 'daily': 5, 'cap': 2},
+        'prospects': [], 'tokens': {}, 'sender': '', 'oauth': '', 'notice': '', 'attempts': []}
+
+
+def save(state):
+    with closing(sqlite3.connect(database_path())) as db:
+        with db:
+            db.execute('INSERT OR REPLACE INTO workspace VALUES (1, ?)', (json.dumps(state),))
+
+
+def mailboxes(state):
+    if 'mailboxes' not in state:
+        state['mailboxes'] = {}
+        if state.get('sender') and state.get('tokens'):
+            box = connect_mailbox(state, state['sender'], state['tokens'])
+            box['daily'] = state['campaign']['daily']
+    return state['mailboxes']
+
+
+def connect_mailbox(state, email, tokens):
+    boxes = mailboxes(state)
+    key = email.lower()
+    box = boxes.setdefault(key, dict(email=email, name='', signature='', signature_html='', daily=5, paused=False))
+    box.update(tokens=tokens, error=False)
+    state['sender'] = state.get('sender') or email
+    if key == state['sender'].lower():
+        state['tokens'] = tokens
+    return box
+
+
+def sending_settings(state):
+    return state.get('sending', {'mode': 'single', 'accounts': list(mailboxes(state))[:1]})
+
+
+def selected_mailbox(state):
+    boxes = mailboxes(state)
+    selected = sending_settings(state)
+    eligible = [key for key in selected['accounts'] if key in boxes and boxes[key].get('tokens')
+                and not (boxes[key].get('paused') or boxes[key].get('error'))]
+    if not eligible:
+        return ''
+    if selected['mode'] == 'single':
+        return eligible[0]
+    usage = daily_usage(state, datetime.now(timezone.utc).date().isoformat())
+    eligible = [key for key in eligible if usage.get(key, 0) < boxes[key]['daily']] or eligible
+    assigned = {key: 0 for key in eligible}
+    for prospect in state['prospects']:
+        key = prospect.get('approved_sender', '').lower()
+        if key in assigned and not prospect.get('demo'):
+            assigned[key] += 1
+    return min(eligible, key=lambda key: assigned[key] / boxes[key]['daily'])
+
+
+def daily_usage(state, date):
+    counts = {}
+    for attempt in state['attempts']:
+        if attempt[0] == date and not attempt[1]:
+            key = attempt[2] if len(attempt) > 2 else state.get('sender', '').lower()
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def demo_prospects(campaign, profile):
+    return [dict(email=f'prospect{i}@example.invalid', name=['Avery', 'Jordan', 'Morgan', 'Riley', 'Taylor'][i % 5],
+                 company=f'Sample Company {i}', role='Operations Director',
+                 signal=f'Operates in {campaign["geo"]} and is evaluating {profile["market"]} workflows.',
+                 source='', email_source='', demo=True) for i in range(1, campaign['count'] + 1)]
+
+
+def add(state, prospects):
+    existing = {p['email'] for p in state['prospects']}
+    for p in prospects:
+        if p['email'] in existing:
+            continue
+        existing.add(p['email'])
+        p.update(id=secrets.token_hex(8), status='Draft', due=None, sent=0, seen=[], reply='',
+                 subject='', draft='', followup='', cap=None)
+        p['subject'], p['draft'], p['followup'] = draft(p, state['profile'])
+        state['prospects'].append(p)
+
+
+def draft(p, profile):
+    company = profile['company']
+    greeting = f'Hi {p["name"]},'
+    detail = f'Given your role as {p["role"]} at {p["company"]}, I thought this might be relevant.'
+    if p['signal']:
+        detail += f' I found this in my research on {p["company"]}: {p["signal"]}'
+    footer = f'{company}\n{profile["website"]}\n\nIf you’d prefer I stop emailing, just reply and let me know.'
+    first = f'{greeting}\n\n{detail}\n\n{profile["profile"]}\n\nIf it’s relevant, here’s my calendar: {profile["booking"]}\n\n{footer}'
+    followup = f'{greeting}\n\nWould a short conversation about {profile["market"]} be useful for {p["company"]}? You can pick a time here: {profile["booking"]}\n\n{footer}'
+    return f'A quick question for {p["company"]}', first, followup
+
+
+def step_delays(data, count):
+    delays = data.get('delays')
+    if delays is None:
+        return [3] * count
+    if not isinstance(delays, list) or len(delays) != count or any(
+            type(days) is not int or not 1 <= days <= 30 for days in delays):
+        raise ValueError('Set each follow-up delay to 1–30 days.')
+    return delays
+
+
+def personalize(state, prospect, message, keep_signature=False):
+    names = prospect['name'].split()
+    fields = {'first_name': names[0] if names else '', 'full_name': prospect['name'],
+              'company': prospect['company'], 'role': prospect.get('role'),
+              'booking_link': state['profile'].get('booking')}
+
+    def replace(match):
+        if keep_signature and match[1].lower() == 'signature':
+            return match[0]
+        value = fields.get(match[1].lower())
+        if not value:
+            raise ValueError(f'Missing personalization value: {match[1]}.')
+        return value
+
+    return re.sub(r'\{\{\s*([a-z_]+)\s*\}\}', replace, message, flags=re.IGNORECASE)
+
+
+class EmailMarkup(HTMLParser):
+    tags = {'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'a', 'ul', 'ol', 'li', 'blockquote', 'h2', 'h3'}
+
+    def __init__(self, render_text: Callable[[str], str]):
+        super().__init__()
+        self.render_text = render_text
+        self.parts = []
+        self.open_tags = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in self.tags:
+            return
+        if tag == 'br':
+            self.parts.append('<br>')
+            return
+        attributes = ''
+        if tag == 'a':
+            href = dict(attrs).get('href', '') or ''
+            try:
+                link = urlsplit(href)
+                if (link.scheme in {'http', 'https'} and link.hostname) or (link.scheme == 'mailto' and link.path):
+                    attributes = f' href="{escape(href, quote=True)}"'
+            except ValueError:
+                pass
+        self.open_tags.append(tag)
+        self.parts.append(f'<{tag}{attributes}>')
+
+    def handle_endtag(self, tag):
+        if tag in self.open_tags:
+            while self.open_tags:
+                current = self.open_tags.pop()
+                self.parts.append(f'</{current}>')
+                if current == tag:
+                    break
+
+    def handle_data(self, data):
+        self.parts.append(escape(self.render_text(data), quote=False))
+
+    def output(self):
+        self.close()
+        self.parts.extend(f'</{tag}>' for tag in reversed(self.open_tags))
+        return ''.join(self.parts)
+
+
+def clean_email_bodies(bodies, count, render_text=lambda value: value):
+    if bodies is None:
+        return None
+    if not isinstance(bodies, list) or len(bodies) != count or any(
+            not isinstance(body, str) or len(body) > 16000 for body in bodies):
+        raise ValueError('Formatted email bodies must match the sequence and be at most 16,000 characters each.')
+    result = []
+    for body in bodies:
+        parser = EmailMarkup(render_text)
+        parser.feed(body)
+        result.append(parser.output())
+    return result
+
+
+def signature_preferences(flags, count):
+    if flags is None:
+        return [True] * count
+    if not isinstance(flags, list) or len(flags) != count or any(type(flag) is not bool for flag in flags):
+        raise ValueError('Signature preferences must match the email steps.')
+    return flags
+
+
+def queue(state, p, data, live, now, *, sender_override=None):
+    if p['status'] != 'Draft':
+        raise ValueError('Only a draft can be authorized.')
+    if not p['demo'] and p.get('verification') != 'valid':
+        raise ValueError('Verify mailbox deliverability before authorizing a real sequence.')
+    sender_key = selected_mailbox(state) if sender_override is None else sender_override
+    if not p['demo'] and not (live and sender_key):
+        raise ValueError('Choose a connected Gmail mailbox and enable live mode before authorizing a real sequence.')
+    if not p['demo'] and 'expected_sender' in data and data['expected_sender'] != sender_key:
+        raise ValueError('The available sender changed. Refresh and review the sender before authorizing.')
+    mailbox = mailboxes(state).get(sender_key, {})
+    subject, first, followup = (str(data.get(key, '')).strip() for key in ('subject', 'draft', 'followup'))
+    if not subject or '\n' in subject or '\r' in subject or not first or (state['campaign']['cap'] and not followup and data.get('followups') is None):
+        raise ValueError('Enter a subject and both messages before authorizing the sequence.')
+    followups = data.get('followups')
+    if followups is not None:
+        if not isinstance(followups, list) or len(followups) > state['campaign']['cap'] or any(
+                not isinstance(item, str) or not item.strip() or len(item) > 8000 for item in followups):
+            raise ValueError('Review the follow-up drafts and campaign cap.')
+        followups = [item.strip() for item in followups]
+    delays = step_delays(data, len(followups or []))
+    signature_flags = signature_preferences(data.get('signature_enabled'), 1 + len(followups or []))
+    signature = mailbox.get('signature', '')
+    signature_html = mailbox.get('signature_html') or '<br>'.join(escape(line) for line in signature.splitlines())
+    token = re.compile(r'\{\{\s*signature\s*\}\}', re.I)
+
+    def signed(text, enabled, formatted=False):
+        block = signature_html if formatted else signature
+        if token.search(text):
+            if formatted:
+                inline = '<br>'.join(escape(line) for line in signature.splitlines())
+                return re.sub(r'(<p>\s*\{\{\s*signature\s*\}\}\s*</p>)|\{\{\s*signature\s*\}\}',
+                              lambda match: (block if match[1] else inline) if enabled else '', text, flags=re.I)
+            return token.sub(lambda _: block if enabled else '', text)
+        return text + ('<br><br>' if formatted else '\n\n') + block if enabled and block else text
+
+    if data.get('delays') is not None:
+        subject = personalize(state, p, subject)
+        first = signed(personalize(state, p, first, keep_signature=True), signature_flags[0])
+        followups = [signed(personalize(state, p, message, keep_signature=True), signature_flags[index])
+                     for index, message in enumerate(followups or [], 1)]
+        followup = followups[0] if followups else ''
+    else:
+        first = signed(first, signature_flags[0])
+        if followups is None:
+            followup = signed(followup, True) if followup else ''
+        else:
+            followups = [signed(message, signature_flags[index]) for index, message in enumerate(followups, 1)]
+    if len(subject) > 200 or '\n' in subject or '\r' in subject or any(
+            len(message) > 10000 for message in [first, followup, *(followups or [])]):
+        raise ValueError('The personalized subject or message exceeds the allowed length.')
+    html_bodies = clean_email_bodies(data.get('html_bodies'), 1 + len(followups or []),
+                                   lambda text: personalize(state, p, text, keep_signature=True))
+    if html_bodies:
+        html_bodies = [signed(message, enabled, True) for message, enabled in zip(html_bodies, signature_flags)]
+    p.update(status='Queued', due=now, followups=followups, subject=subject, draft=first, followup=followup,
+             cap=state['campaign']['cap'] if followups is None else len(followups), approved_sender=mailbox.get('email', ''),
+             approved_name=mailbox.get('name', ''),
+             followup_delays=delays, html_bodies=html_bodies)
+
+
+def apply_reply(p, category, text=''):
+    permanently_suppressed = {'Opted out', 'Rejected', 'Bounced'}
+    if p['status'] in permanently_suppressed:
+        return
+    if p['status'] in STOPS and category not in permanently_suppressed | {'Meeting booked'}:
+        return
+    p.update(status=category, due=None, reply=text[:2000])
+
+
+def get_token(state, mailbox):
+    token = mailbox['tokens']
+    if token.get('expires', 0) <= time.time() + 60:
+        refreshed = providers.exchange(refresh_token=token['refresh_token'], grant_type='refresh_token')
+        token.update(refreshed, expires=time.time() + refreshed['expires_in'])
+        save(state)
+    return token['access_token']
+
+
+def send_test(state, prospect, data):
+    key = data.get('mailbox')
+    box = mailboxes(state).get(key) if isinstance(key, str) else None
+    if not box or not box.get('tokens') or box.get('paused'):
+        raise ValueError('Choose an available connected mailbox for this test.')
+    sample = dict(prospect, demo=True, status='Draft')
+    now = time.time()
+    queue(state, sample, dict(data, followups=[], delays=[]), False, now, sender_override=key)
+    date = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+    usage = state.get('test_sends', {})
+    counts = usage.get('counts', {}) if usage.get('date') == date else {}
+    if counts.get(key, 0) >= 5:
+        raise ValueError('This mailbox has reached its limit of five test emails today.')
+    token = get_token(state, box)
+    counts[key] = counts.get(key, 0) + 1
+    state['test_sends'] = {'date': date, 'counts': counts}
+    save(state)
+    try:
+        providers.send(token, box['email'], {'email':box['email']}, '[Test] ' + sample['subject'][:193],
+                       sample['draft'], make_msgid(domain='sales-agent.local'), sender_name=box['name'],
+                       html_body=(sample.get('html_bodies') or [None])[0])
+    except (RuntimeError, KeyError, ValueError) as error:
+        raise ValueError('Gmail did not confirm the test. Check the mailbox before trying again.') from error
+    state['notice'] = f'Test sent to {box["email"]}.'
+
+
+def complete_send(state, prospect, message_id, sent_at, thread=None):
+    if thread:
+        prospect['thread'] = thread
+    if not prospect['sent']:
+        prospect.update(first_message=message_id, first_sent=sent_at)
+    delays = prospect.get('followup_delays') or []
+    delay = delays[prospect['sent']] if prospect['sent'] < len(delays) else 3
+    prospect.update(last_message=message_id, sent=prospect['sent'] + 1, status='Waiting', due=sent_at + delay * DAY)
+    prospect.pop('pending_send', None)
+    if prospect['sent'] - 1 >= min(prospect['cap'], state['campaign']['cap']):
+        apply_reply(prospect, 'Cap reached')
+    save(state)
+
+
+def reconcile_send(state, prospect, retry=False):
+    pending = prospect.get('pending_send')
+    if prospect['status'] != 'Delivery needs review' or not pending:
+        raise ValueError('No pending message ID is available for this lead.')
+    box = mailboxes(state).get(prospect['approved_sender'].lower())
+    if not box or not box.get('tokens'):
+        raise ValueError('Reconnect the original sending mailbox before checking delivery.')
+    now = time.time()
+    if retry and (not pending.get('not_found_at') or now - pending['not_found_at'] < 120 or now - pending['at'] < 300):
+        raise ValueError('Check for the original message first and wait for Gmail indexing before retrying.')
+    token = get_token(state, box)
+    match = providers.find_sent_message(token, pending['id'], box['email'], prospect['email'])
+    if match:
+        sent_at = int(match.get('internalDate') or pending['at'] * 1000) / 1000
+        complete_send(state, prospect, pending['id'], sent_at, match['threadId'])
+        prospect['reply'] = ''
+        state['notice'] = 'Original email found in Gmail. Delivery recorded without resending.'
+    elif retry:
+        if box.get('paused') or box.get('error'):
+            raise ValueError('Resume or reconnect the sending mailbox first.')
+        prospect.update(status='Queued', due=now, reply='')
+        prospect.pop('pending_send', None)
+        state['notice'] = 'Retry queued. ProsLoop will use the original mailbox and normal sending limits.'
+    else:
+        pending.setdefault('not_found_at', now)
+        state['notice'] = 'The original email was not found in Gmail. Sending remains paused for this lead.'
+
+
+def sync(state, token, sender):
+    for p in state['prospects']:
+        if (not p.get('thread') or p.get('approved_sender', '').lower() != sender.lower()
+                or p['status'] in {'Opted out', 'Rejected', 'Bounced'}):
+            continue
+        for message_id, reply, bounce in providers.replies(token, p, sender):
+            apply_reply(p, classify(reply, bounce), reply)
+            p['seen'].append(message_id)
+            save(state)
+        if p['status'] in READY | {'Reply to review', 'Cap reached', 'Meeting booked'} and time.time() - p['first_sent'] < 30 * DAY:
+            # Delivery failures and fresh replies can sometimes arrive outside the original thread.
+            recipient = p['email']
+            query = (f'{{from:({recipient}) from:mailer-daemon from:postmaster}} '
+                     f'after:{int(p["first_sent"])}')
+            from urllib.parse import urlencode
+            page = ''
+            while True:
+                results = providers.gmail(token, 'messages?' + urlencode({'q': query, 'pageToken': page}))
+                for result in results.get('messages', []):
+                    if result['id'] in p['seen'] or result['threadId'] == p['thread']:
+                        continue
+                    msg = providers.gmail(token, 'messages/' + result['id'] + '?format=full')
+                    payload = msg.get('payload', {})
+                    h = providers.headers(msg)
+                    reply = providers.body_text(payload) or msg.get('snippet', '')
+                    bounce = bool(re.search(r'mailer-daemon|postmaster', h.get('from', ''), re.I))
+                    if not bounce or recipient in (reply + ' ' + msg.get('snippet', '')).lower():
+                        apply_reply(p, classify(reply, bounce), reply)
+                    p['seen'].append(result['id'])
+                    save(state)
+                page = results.get('nextPageToken')
+                if not page:
+                    break
+
+
+def tick(state, live=False, now=None):
+    now = time.time() if now is None else now
+    boxes = mailboxes(state)
+    tokens = {}
+    active = {p.get('approved_sender', '').lower() for p in state['prospects']
+              if p.get('thread') or (live and not p['demo'] and p['status'] in READY)}
+    for key in active & boxes.keys():
+        box = boxes[key]
+        if not box.get('tokens'):
+            continue
+        try:
+            token = get_token(state, box)
+            sync(state, token, box['email'])
+            box['last_sync'] = time.time()
+            if box.get('error'):
+                box['error'] = False
+                save(state)
+            if not box.get('paused'):
+                tokens[key] = token
+        except (RuntimeError, ValueError, KeyError):
+            if not box.get('error'):
+                box['error'] = True
+                save(state)
+    date = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+    state['attempts'] = [a for a in state['attempts'] if a[0] == date]
+    counts = daily_usage(state, date)
+    for p in state['prospects']:
+        if p['status'] not in READY:
+            continue
+        if p['sent'] and p['sent'] - 1 >= min(p['cap'], state['campaign']['cap']):
+            apply_reply(p, 'Cap reached')
+            save(state)
+            continue
+        key = p.get('approved_sender', '').lower()
+        if p['due'] > now or (not p['demo'] and not (live and key in tokens)):
+            continue
+        limit = state['campaign']['daily']
+        if sum(a[1] == p['demo'] for a in state['attempts']) >= limit:
+            continue
+        if not p['demo'] and counts.get(key, 0) >= boxes[key]['daily']:
+            continue
+        message_id = make_msgid(domain='sales-agent.local')
+        state['attempts'].append([date, p['demo'], key])
+        if not p['demo']:
+            counts[key] = counts.get(key, 0) + 1
+        p.update(status='Delivery needs review', due=None)
+        if not p['demo']:
+            p['pending_send'] = {'id': message_id, 'at': now}
+        save(state)
+        thread = None
+        if not p['demo']:
+            try:
+                html_bodies = p.get('html_bodies')
+                formatting = {'html_body': html_bodies[p['sent']]} if html_bodies else {}
+                if p.get('approved_name'):
+                    formatting['sender_name'] = p['approved_name']
+                result = providers.send(tokens[key], boxes[key]['email'], p, p['subject'],
+                                        (p['followups'][p['sent'] - 1] if p.get('followups') is not None else p['followup'])
+                                        if p['sent'] else p['draft'], message_id, **formatting)
+                thread = result['threadId']
+            except (RuntimeError, ValueError, KeyError) as error:
+                p['reply'] = str(error)
+                save(state)
+                continue
+        complete_send(state, p, message_id, now, thread)
+    state['scheduler_at'] = time.time()
+    save(state)

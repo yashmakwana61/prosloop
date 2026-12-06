@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ProsLoop Workspace</title>
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/vendor/quill.snow.css">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/vendor/quill.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body class="workspace">
+  <aside class="workspace-nav">
+    <a class="brand" href="/welcome"><span class="mark" aria-hidden="true">↗</span>ProsLoop</a>
+    <nav aria-label="Workspace">
+      <a href="#pipeline"><span aria-hidden="true">▤</span> Pipeline</a>
+      <a href="#campaign"><span aria-hidden="true">◎</span> Campaign</a>
+      <a href="#company"><span aria-hidden="true">◫</span> Settings</a>
+    </nav>
+    <div class="sidebar-footer">
+      <div class="workspace-account" id="workspace-account">Your workspace</div>
+      <div id="mode" class="mode">Draft mode</div>
+      <form id="logout" method="post" action="/logout" hidden><button class="secondary">Sign out</button></form>
+    </div>
+  </aside>
+
+  <main class="workspace-main">
+    <div id="notice" role="status" aria-live="polite"></div>
+    <section id="company" hidden>
+      <header class="page-head"><div><h1>Settings</h1><p class="intro">Manage your company profile, sending mailbox, and connectors.</p></div></header>
+      <div class="setup-layout">
+        <form id="profile" class="panel">
+          <h2>Company profile</h2>
+          <div class="grid">
+            <label>Company name<input name="company" required placeholder="e.g. Northline"></label>
+            <label>Company website<input name="website" type="url" required placeholder="https://yourcompany.com"></label>
+          </div>
+          <label>What do you sell?<textarea name="profile" required placeholder="Describe what you offer and the problem you solve."></textarea></label>
+          <label>Who do you sell to?<input name="market" required placeholder="e.g. Operations leads at logistics companies"></label>
+          <label>Booking link<input name="booking" type="url" required placeholder="https://calendly.com/your-team/intro"></label>
+          <div class="actions"><button>Save company</button><span id="profile-save" class="hint" role="status"></span></div>
+        </form>
+        <div>
+          <section class="panel integration-card" aria-labelledby="appearance-heading">
+            <h2 id="appearance-heading">Appearance</h2>
+            <p>Choose a theme for ProsLoop in this browser.</p>
+            <label for="appearance-theme">Theme</label>
+            <select id="appearance-theme">
+              <option value="system">System default</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </section>
+          <div class="panel integration-card">
+            <div class="integration-heading"><div><h2>Mailboxes</h2><p id="mail-status"></p></div><span class="pill" id="mail-badge"></span></div>
+            <div id="mailbox-list" class="mailbox-list"></div>
+            <button type="button" id="connect" class="secondary">+ Add Gmail mailbox</button>
+            <form id="gmail-client" hidden>
+              <p>Enable the Gmail API in Google Cloud, then register this OAuth redirect URI.</p>
+              <p><code id="gmail-redirect"></code></p>
+              <label>Google OAuth credentials file<input type="file" name="credentials" accept=".json,application/json" required></label>
+              <button>Save Google credentials</button>
+            </form>
+          </div>
+          <div class="panel integration-card" id="integrations-panel" hidden>
+            <h2>Chat connectors</h2><p>Use this address in Claude or ChatGPT to research prospects and save drafts.</p>
+            <p><code id="connector-url"></code></p>
+            <button class="secondary" type="button" id="disconnect-connectors">Disconnect chat connectors</button>
+          </div>
+          <section class="panel integration-card" id="calendly-panel" hidden>
+            <h2>Calendly</h2>
+            <p id="calendly-status">Confirm bookings automatically with a signed Calendly webhook.</p>
+            <button type="button" id="calendly-connect" class="secondary">Set up Calendly</button>
+            <div id="calendly-config" hidden>
+              <label>Webhook URL<input id="calendly-url" readonly></label>
+              <label>Signing key<input id="calendly-secret" type="password" readonly></label>
+              <button type="button" id="calendly-reveal" class="secondary" aria-pressed="false">Show signing key</button>
+              <p>Use this URL and signing key for a Calendly subscription to <code>invitee.created</code>.</p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section id="campaign" hidden>
+      <header class="page-head"><div><h1>Campaign</h1><p class="intro">Find prospects, review their drafts, and authorize sending.</p></div></header>
+      <div class="campaign-progress" aria-label="Campaign workflow">
+        <a href="#campaign">1. Find prospects</a>
+        <a href="#pipeline" id="review-drafts">2. Review drafts</a>
+        <a href="#pipeline" id="review-sending">3. Review &amp; authorize</a>
+      </div>
+      <div class="setup-layout">
+        <form id="settings" class="panel">
+          <h2>Prospect criteria</h2>
+          <div class="grid">
+            <label>Prospect count<input name="count" type="number" required min="1" max="20"></label>
+            <label>Geography<input name="geo" required placeholder="e.g. United Kingdom"></label>
+          </div>
+          <h2 class="subsection-heading">Sending limits</h2>
+          <div class="grid">
+            <label>Daily email limit<input name="daily" type="number" required min="1" max="25"></label>
+            <label>Follow-up cap<input name="cap" type="number" required min="0" max="5"></label>
+          </div>
+          <p class="hint" id="campaign-summary"></p>
+          <button>Save settings</button>
+        </form>
+        <div>
+          <form class="panel integration-card" id="sending-settings">
+            <h2>Sending accounts</h2>
+            <p>Each lead keeps its assigned mailbox throughout the sequence.</p>
+            <label>Sender selection
+              <select name="mode">
+                <option value="single">Use one sender</option>
+                <option value="rotate">Distribute across selected mailboxes</option>
+              </select>
+            </label>
+            <div id="campaign-mailboxes"></div>
+            <button>Save sending accounts</button>
+          </form>
+          <div class="panel integration-card">
+            <h2>Find prospects</h2><p id="research-status"></p>
+            <div class="actions"><button type="button" id="research">Research prospects</button><button type="button" id="demo" class="secondary">Load samples</button></div>
+            <a class="text-link panel-link" href="#pipeline">View pipeline <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pipeline">
+      <header class="page-head pipeline-head"><div><h1>Pipeline</h1><p class="intro">Manage outreach from first draft to booked meeting.</p></div><div class="actions"><button id="tick" class="secondary"><span aria-hidden="true">↻</span> Sync activity</button><a class="button" href="#campaign"><span aria-hidden="true">+</span> Find prospects</a></div></header>
+      <p id="scheduler-health" class="hint scheduler-health"></p>
+      <div id="metrics" class="metrics"></div>
+      <div class="pipeline-layout" id="pipeline-layout">
+        <div class="panel pipeline-list">
+          <div class="pipeline-list-header">
+            <div class="table-heading"><h2>Prospects</h2><span id="pipeline-count" class="hint" aria-live="polite"></span></div>
+            <div class="pipeline-view" role="group" aria-label="Pipeline view">
+              <button type="button" data-view="list" aria-pressed="true"><span aria-hidden="true">☰</span> List</button>
+              <button type="button" data-view="kanban" aria-pressed="false"><span aria-hidden="true">▥</span> Kanban</button>
+            </div>
+          </div>
+          <div class="pipeline-filters" role="group" aria-label="Filter prospects">
+            <button type="button" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" data-filter="review" aria-pressed="false">Needs review</button>
+            <button type="button" data-filter="scheduled" aria-pressed="false">Scheduled</button>
+            <button type="button" data-filter="replied" aria-pressed="false">Replied</button>
+            <button type="button" data-filter="booked" aria-pressed="false">Booked</button>
+            <button type="button" data-filter="stopped" aria-pressed="false">Stopped</button>
+          </div>
+          <div class="pipeline-toolbar">
+            <label class="pipeline-search"><span class="pipeline-sr-only">Search leads</span>
+              <span class="search-glyph" aria-hidden="true"></span>
+              <input id="pipeline-search" type="search" placeholder="Search name, company, role, or email">
+            </label>
+            <label class="pipeline-select"><span class="pipeline-sr-only">Email verification</span>
+              <select id="pipeline-verification"><option value="all">All emails</option><option value="verified">Verified</option><option value="pending">Needs verification</option><option value="sample">Sample</option></select>
+            </label>
+            <label class="pipeline-select"><span class="pipeline-sr-only">Group by</span>
+              <select id="pipeline-group"><option value="none">Group by: None</option><option value="status">Group by: Status</option><option value="company">Group by: Company</option><option value="verification">Group by: Email check</option></select>
+            </label>
+          </div>
+          <div id="prospects"></div>
+        </div>
+      </div>
+    </section>
+    <section id="lead" aria-labelledby="detail-title" hidden>
+      <a href="#pipeline" class="text-link lead-back">← Back to Pipeline</a>
+      <header class="page-head"><h1 id="detail-title" tabindex="-1">Lead</h1></header>
+      <div id="detail-content"></div>
+    </section>
+  </main>
+</body>
+</html>
