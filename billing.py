@@ -14,7 +14,7 @@ import pipeline
 PLANS = {
     'Free': dict(research=900, verification=25, ai=5, mailboxes=1, emails=500, campaigns=1, monthly=0, annual=0),
     'Founder': dict(research=1000, verification=500, ai=200, mailboxes=3, emails=5000, campaigns=5, monthly=19, annual=190),
-    'Growth': dict(research=3500, verification=2000, ai=1000, mailboxes=10, emails=20000, campaigns=20, monthly=49, annual=490),
+    'Growth': dict(research=3500, verification=2000, ai=1000, mailboxes=10, emails=None, campaigns=20, monthly=49, annual=490),
 }
 PACKS = {250:7, 1000:19, 3000:49}
 
@@ -75,7 +75,7 @@ def balance(state, db, history=False):
         bucket = year if kind=='research' else month
         used[kind] = db.execute('SELECT coalesce(sum(units),0) FROM charges WHERE kind=? AND bucket=?',(kind,bucket)).fetchone()[0]
     used['mailboxes'] = sum(bool(b.get('tokens')) for b in state.get('mailboxes',{}).values())
-    remaining = {k:max(0,limits[k]-v) for k,v in used.items()}
+    remaining = {k:None if limits[k] is None else max(0,limits[k]-v) for k,v in used.items()}
     packs = db.execute("SELECT coalesce(sum(units),0) FROM charges WHERE kind='pack' AND bucket=?",(os.getenv('RAZORPAY_MODE','test'),)).fetchone()[0]
     remaining['research'] += max(0,packs)
     sub = state.get('subscription',{})
@@ -103,6 +103,8 @@ def allowance(state, kind, requested=1):
     if type(requested) is not int or requested<1:
         raise ValueError('Choose a positive count.')
     left = summary(state)['remaining'][kind]
+    if left is None:
+        return requested
     if not left:
         raise ValueError(f'No {kind} credits left. Check Subscription & Billing for renewal or upgrade options.')
     return min(requested,left)
@@ -111,7 +113,7 @@ def allowance(state, kind, requested=1):
 def spend(state, kind):
     with ledger() as db:
         view = balance(state,db)
-        if kind not in ('verification','ai','emails') or not view['remaining'][kind]:
+        if kind not in ('verification','ai','emails') or view['remaining'][kind]==0:
             raise ValueError(f'No {kind} credits left. Open Subscription & Billing.')
         record(db,kind,view['month'],1)
 

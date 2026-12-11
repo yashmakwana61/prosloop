@@ -120,7 +120,9 @@ New hosted accounts start at /workspace#onboard. Existing users can resume from 
 |---|---|---|---|---|
 | Free | 0 | 75 added monthly, up to 900 per year | 25 / 5 / 500 | 1 / 1 |
 | Founder | 19 / 190 | 1,000 monthly | 500 / 200 / 5,000 | 3 / 5 |
-| Growth | 49 / 490 | 3,500 monthly | 2,000 / 1,000 / 20,000 | 10 / 20 |
+| Growth | 49 / 490 | 3,500 monthly | 2,000 / 1,000 / Unlimited | 10 / 20 |
+
+Growth has no monthly email quota. Daily mailbox and campaign limits, explicit authorization and suppression still apply. The API returns null for unlimited email limits and remaining counts while tracking actual attempts.
 
 Each workspace starts its UTC credit year on first metered access after installation. Free credits accumulate until the anniversary. Purchased credits are used last and carry forward. A new normalized work address costs one credit at preview. Repeat addresses, empty results, personal research submitted for source checking, sheet imports and importing previews cost no discovery credits. The legacy Hunter search also uses verification allowance. Searches stop at zero balance. A workspace can start up to 60 searches per hour. The existing LOOP_PAID_WORKSPACES pilot list maps to Founder until replaced by a subscription.
 

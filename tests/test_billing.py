@@ -59,6 +59,16 @@ with tempfile.TemporaryDirectory() as folder:
     with patch('billing.time.time',return_value=billing.shift(anchor,12)):
         assert billing.summary(state)['remaining']['research']==75
         assert billing.reveal(state,leads(0,1))[1]==0
+    with patch('billing.time.time',return_value=anchor):
+        growth=dict(state,subscription=dict(start=anchor,until=billing.shift(anchor,1),tier='Growth'))
+        with billing.ledger() as db:
+            billing.record(db,'emails',str(anchor),20000)
+        assert billing.allowance(growth,'emails',100)==100
+        billing.spend(growth,'emails')
+        view=billing.summary(growth)
+        assert view['remaining']['emails'] is None and view['used']['emails']==20001
+        denied(lambda:billing.spend(state,'emails'))
+        denied(lambda:billing.spend(dict(state,subscription=dict(growth['subscription'],tier='Founder')),'emails'))
     pipeline.connect_mailbox(state,'a@example.org',{'access_token':'test'})
     denied(lambda:pipeline.connect_mailbox(state,'b@example.org',{'access_token':'test'}))
     denied(lambda:onboarding.switch(state,dict(revision=campaign_setup.revision(state),name='Denied')))

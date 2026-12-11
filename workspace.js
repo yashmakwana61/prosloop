@@ -59,6 +59,11 @@ function drawBilling(){
   const bars=el('div',undefined,'usage-bars');
   for(const [key,label] of Object.entries({research:'LeadEngine',verification:'Paid verification',ai:'AI sequences',emails:'Send attempts',mailboxes:'Mailboxes'})){
     const line=el('div'),used=v.used[key],cap=v.limits[key],bar=el('progress');
+    if(cap===null){
+      line.append(el('strong',label),el('span',used.toLocaleString()+' used / Unlimited'));
+      bars.append(line);
+      continue;
+    }
     bar.max=cap;bar.value=used;bar.setAttribute('aria-label',label);
     line.append(el('strong',label),el('span',used+' / '+cap),bar);
     if(used/cap>=.8)line.append(el('small',used>=cap?'Allowance used':used/cap>=.95?'95% used':'80% used','balance-low'));
@@ -101,7 +106,7 @@ function drawBilling(){
       el('p',plan.research.toLocaleString()+' leads / '+(name==='Free'?'year':'month')),
       el('p',plan.verification+' checks · '+plan.ai+' AI sequences / month'),
       el('p',plan.mailboxes+' mailboxes · '+plan.campaigns+' campaigns'),
-      el('p',plan.emails.toLocaleString()+' emails / month'));
+      el('p',plan.emails===null?'Unlimited emails per month':plan.emails.toLocaleString()+' emails / month'));
     const current=name===v.name, available=v.offers.includes(name+'-'+priceCycle);
     const buy=control(current?'Current plan':name==='Free'?'Included':available?'Continue to Razorpay':'Unavailable',
       ()=>pay('checkout',{tier:name,cycle:priceCycle}),name==='Founder');
@@ -109,6 +114,7 @@ function drawBilling(){
     card.append(buy);plans.append(card);
   }
   root.append(plans,el('p','USD · Recurring plans renew until cancelled. Credits refresh monthly even on annual plans. Cancel renewal before changing paid plans.','hint'));
+  root.append(el('p','Growth has no monthly sending cap. Daily safety limits, mailbox provider limits and approval rules still apply.','hint'));
   const packs=el('div',undefined,'actions');
   for(const [count,price] of Object.entries(v.packs)){
     const b=control(count+' leads · $'+price,()=>pay('checkout',{pack:Number(count)}));
