@@ -880,3 +880,41 @@ body.auth-entry {
 .pipeline-dialog textarea { width:100%; font:inherit; resize:vertical; }
 .pipeline-head .actions { flex-wrap:wrap; }
 
+.workspace #billing,.workspace #onboard { max-width:1120px; margin:auto; }
+#billing { display:grid; gap:20px; }
+.welcome-layout { display:grid; grid-template-columns:235px minmax(0,1fr); gap:28px; align-items:start; }
+.welcome-rail,.welcome-form,.connection-fields,.plan-option,.plan-summary,.suggestions>div { display:grid; gap:16px; min-width:0; }
+.welcome-rail button { text-align:left; justify-content:flex-start; border-color:transparent; }
+.welcome-rail [aria-current="step"] { background:var(--soft);color:var(--accent); }
+.welcome-form { padding:clamp(18px,3vw,40px); overflow-wrap:anywhere; }
+.welcome-form label,.connection-fields label { min-width:0; }
+.welcome-form .actions { margin-top:8px; }
+.welcome-form .setup-check-row>div { min-width:0; }
+.welcome-form .setup-choice { display:flex;align-items:center; }
+.welcome-form .setup-choice input { width:16px; height:16px; }
+.suggestions:empty { display:none; }
+.suggestions>div { padding:14px;background:var(--soft);border-radius:12px;margin:8px 0; }
+#campaign-chooser { margin-bottom:20px; }
+#campaign-chooser select { max-width:300px; }
+.pricing-options,.usage-bars { display:grid; grid-template-columns:repeat(3,minmax(0,1fr));gap:16px; }
+.usage-bars>div { display:grid;grid-template-columns:1fr auto;gap:8px; }
+.usage-bars progress,.welcome-rail progress { grid-column:1/-1;width:100%;height:10px;accent-color:var(--accent); }
+.plan-option { align-content:start;gap:12px; }
+.plan-option.recommended { border:2px solid var(--accent); }
+.plan-price { font-size:22px;letter-spacing:-.04em; }
+.balance-link { display:block;color:var(--accent);padding:10px 12px;border-radius:10px;background:var(--soft);text-decoration:none;font-size:13px;font-weight:600; }
+.balance-low { color:#b85b09; }
+.usage-log { max-height:275px;overflow:auto; }
+.usage-log p { padding:10px;border-bottom:1px solid var(--border); }
+#provider-actions { margin:12px 0; }
+@media(max-width:920px){
+ .pricing-options,.usage-bars { grid-template-columns:1fr 1fr; }
+ .welcome-layout { grid-template-columns:1fr; gap:16px; }
+ .welcome-rail { display:flex;flex-wrap:wrap;gap:5px;align-items:center; }
+ .welcome-rail button { padding:6px 8px; }
+}
+@media(max-width:600px){
+ .pricing-options,.usage-bars { grid-template-columns:1fr; }
+ .workspace .workspace-nav nav { overflow:auto; flex-wrap:wrap; }
+ .connection-fields .grid {grid-template-columns:1fr;}
+}

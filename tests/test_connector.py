@@ -184,6 +184,34 @@ with tempfile.TemporaryDirectory() as scratch:
             raise AssertionError('Unverified lead was eligible for authorization')
 
 
+    _, claude_login=login('loop-claude',engine_workspace)
+    claude_token=claude_login['access_token']
+    def available(token):
+        return body(rpc('get_credit_balance',{},token))['remaining']['research']
+    sequence_number=iter(range(100))
+    def discover(snapshot):
+        return [dict(submitted,email=f'new{next(sequence_number)}@northstar.test.org',
+                     email_source=company_url,signal='Directory') for _ in range(snapshot[2])]
+    def web_search():
+        return call('/api/research',{},cookie=engine_cookie,user=True)
+    def assistant_search(token):
+        return rpc('preview_public_leads',{'count':10},token)
+    with patch.dict(os.environ,{'LOOP_LEADENGINE_ENABLED':'1'}), patch.object(
+            leadengine_adapter,'discover',side_effect=discover) as search:
+        assert available(engine_token)==available(claude_token)==74
+        assert web_search()[1]['charged']==10
+        assert body(assistant_search(engine_token))['charged']==10
+        assert body(assistant_search(claude_token))['charged']==10
+        assert call('/api/state',cookie=engine_cookie)[1]['billing']['remaining']['research']==44
+        for n in (10,10,10,10,4):
+            assert web_search()[1]['charged']==n
+        assert available(engine_token)==available(claude_token)==0
+        assert web_search()[0]>=400
+        for t in (engine_token,claude_token):
+            assert assistant_search(t)[1]['result']['isError']
+        assert search.call_count==8
+        assert available(token)==75
+
     lead = dict(name='Alex', company='Example', role='Director', email='ALEX@example.com',
                 source='https://example.com/team', email_source='https://example.com/team', signal='Education team')
     with patch.dict(os.environ, {'HUNTER_API_KEY': ''}), patch.object(hosted.providers,'request') as request:
@@ -216,7 +244,9 @@ with tempfile.TemporaryDirectory() as scratch:
     prospect=prospects[0]['id']
     assert body(rpc('list_prospects',{},other['access_token']))==[]
     assert rpc('get_sequence_context',{'prospect_id':prospect},other['access_token'])[1]['result']['isError']
-    assert call('/api/ai-draft',{'id':prospect},cookie=cookie,user=True)[0]==400
+    with patch.object(hosted.providers,'request',return_value=(200,{'status':'failed'})):
+        assert call('/api/ai-draft',{'id':prospect},cookie=cookie,user=True)[0]==400
+    assert body(rpc('get_credit_balance',{},token))['remaining']['ai']==5
     draft=dict(subject='Review',initial='First',followups=['Second','Third'])
     assert body(rpc('save_sequence_draft',{'prospect_id':prospect,**draft},token))['status']=='Draft'
     assert next(row for row in call('/api/state',cookie=cookie)[1]['prospects'] if row['id']==prospect)['followups']==['Second','Third']
@@ -232,4 +262,4 @@ with tempfile.TemporaryDirectory() as scratch:
     assert call('/connectors/token',dict(client_id='loop-claude',grant_type='refresh_token',refresh_token=auth['refresh_token']),form=True)[0]==400
     assert body(rpc('list_prospects',{},other['access_token']))==[]
     server.shutdown()
-print('Passed both connector clients, PKCE, OAuth consent and token replay checks, tenant isolation, Hunter prospecting, draft save, free/Pro AI gates and connector revocation.')
+print('Passed both connector clients, PKCE, OAuth consent and token replay checks, tenant isolation, Hunter prospecting, draft save, shared app/ChatGPT/Claude credit gates and connector revocation.')

@@ -32,13 +32,15 @@ function screen() {
   const previous = selectedId;
   selectedId = lead?.[1] || null;
   const setup = /^setup(?:\/(company|campaign|prospects|review))?$/.test(destination);
-  const name = setup ? 'setup' : destination === 'company/mailboxes' ? 'company' : lead ? 'lead' : ['company', 'campaign', 'pipeline'].includes(destination)
+  const name = setup ? 'setup' : destination === 'company/mailboxes' ? 'company' : lead ? 'lead' : ['company','campaign','pipeline','onboard','billing'].includes(destination)
     ? destination : state && !state.profile.company ? 'company' : 'pipeline';
   document.querySelectorAll('.workspace-main > section').forEach(s => s.hidden = s.id !== name);
   document.querySelectorAll('nav a').forEach(a => {
     if (a.hash === '#' + (lead ? 'pipeline' : name)) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   });
+  if (state && name==='onboard') drawWelcome();
+  if (state && name==='billing') drawBilling();
   if (state && setup) renderSetup();
   if (state && destination === 'company/mailboxes') $('#mailbox-panel').focus();
   if (state && selectedId && selectedId !== previous) {
@@ -57,7 +59,11 @@ screen();
 async function load(fill = false, keepLead = false) {
   const response = await fetch('/api/state');
   if (!response.ok) throw new Error('Could not load the workspace.');
+  const firstLoad = !state;
   state = await response.json();
+  if (firstLoad && state.hosted && !state.onboarding.complete && !state.onboarding.dismissed &&
+      (!state.profile.company || state.onboarding.step) && ['', '#company'].includes(location.hash))
+    history.replaceState(null,'','#onboard');
   if (fill) {
     fillSettings();
     $('#notice').textContent = state.notice;
@@ -202,7 +208,7 @@ function renderSenderChoices(selected, mode) {
   const container = $('#campaign-mailboxes');
   container.replaceChildren();
   if (!boxes.length) {
-    const link = el('a', 'Add a Gmail mailbox in Settings');
+    const link = el('a', 'Add a mailbox in Settings');
     link.href = '#company';
     container.append(link);
   }
@@ -236,7 +242,7 @@ function renderMailboxCards(boxes) {
     card.dataset.mailbox = box.id;
     const summary = el('summary');
     const identity = el('span');
-    identity.append(el('strong', box.name || box.email), el('small', box.name ? box.email : 'Gmail'));
+    identity.append(el('strong', box.name || box.email), el('small', box.name ? box.email : box.kind));
     summary.append(identity, el('span', mailboxStatus(box), 'pill ' + (box.connected && !box.paused ? 'booked' : 'review')));
     card.append(summary, el('p', `${box.used} of ${box.daily} sends used today`, 'hint'));
     card.append(el('p', box.last_sync ? 'Last inbox sync: ' + displayTime(box.last_sync) : 'No successful inbox sync yet.', 'hint'));
@@ -265,7 +271,9 @@ function renderMailboxCards(boxes) {
     else signature.setText(box.signature, 'silent');
     const buttons = el('div', undefined, 'actions');
     buttons.append(el('button', 'Save mailbox'));
-    if (state.hosted && state.google) {
+    if (box.kind !== 'Gmail') {
+      buttons.append(control('Reconnect '+box.kind,()=>mailDialog(box.kind==='Microsoft',box.email)));
+    } else if (state.hosted && state.google) {
       const reconnect = el('a', 'Reconnect Gmail', 'text-link');
       reconnect.href = '/connect-gmail?' + new URLSearchParams({mailbox:box.id});
       buttons.append(reconnect);
@@ -286,6 +294,8 @@ function renderMailboxCards(boxes) {
 }
 
 function render(keepLead = false) {
+  renderAccount();
+  if (!$('#billing').hidden) drawBilling();
   $('#setup-entry').textContent = state.setup.started ? 'Resume setup' : 'Set up campaign';
   if (!$('#setup').hidden) renderSetup();
   $('#mode').textContent = state.live ? 'Live sending enabled' : 'Draft / test mode';
@@ -309,11 +319,14 @@ function render(keepLead = false) {
   $('#gmail-client').hidden = state.google;
   $('#gmail-redirect').textContent = state.google_redirect;
   $('#research').disabled = !state.research;
-  $('#mail-status').textContent = state.google ? 'Manage sending limits and signatures for your Gmail accounts.' :
+  $('#mail-status').textContent = state.google ? 'Manage sending limits and signatures for connected accounts.' :
     'Google OAuth credentials are needed to connect Gmail.';
   $('#integrations-panel').hidden = !state.hosted;
   $('#connector-url').textContent = location.origin + '/mcp';
-  $('#research-status').textContent = 'LeadEngine searches public sources using saved targeting. Review up to 10 new matches before importing. Search provider credits may apply.';
+  const cost = Math.min(10,state.campaign.count,state.billing.remaining.research);
+  $('#research-status').textContent = 'One credit per new email revealed, even in preview. Up to '+cost+' credits this search.';
+  document.querySelectorAll('.find-leads,#research').forEach(b=>{b.title=$('#research-status').textContent;});
+  $('#pipeline .find-leads').textContent = 'Find prospects · '+cost+' max';
   const rows = state.prospects;
   renderBooking();
   renderHealth(rows);
@@ -1131,7 +1144,7 @@ function prospectDetail(p) {
           };
           form.append(generate, el('p', (credits.plan.ai - credits.usage.ai) + ' AI drafts left this month.', 'hint'));
         } else {
-          form.append(el('p', 'Use the Claude or ChatGPT connector to save a draft, or edit it here. In-app AI drafting is included on Pro.', 'hint'));
+          form.append(el('p', 'Use the Claude or ChatGPT connector to save a draft, or edit it here. Review your plan in Billing.', 'hint'));
         }
       }
       if (!p.demo && p.verification !== 'valid') {
@@ -1164,7 +1177,7 @@ function prospectDetail(p) {
       const {daily, cap} = state.campaign;
       const mailbox = leadMailbox(p);
       const blocked = !p.demo && (!state.live ? 'This workspace is in draft mode.' :
-        !state.next_sender ? 'Choose an available Gmail mailbox in Campaign to send this sequence.' :
+        !state.next_sender ? 'Choose an available mailbox in Campaign to send this sequence.' :
         p.verification !== 'valid' ? 'Verify this mailbox before sending.' : '');
       review.append(el('h3', 'Review sending'), el('p', 'To: ' + p.email),
         el('p', p.demo ? 'Sample sequence · simulated sending' : 'From: ' + senderLabel(p, mailbox)),
@@ -1309,7 +1322,7 @@ function renderSetup() {
   } else if (step === 'campaign') {
     setupBlockers(panel, saved.errors.campaign);
     const form = setupFields('#settings');
-    const label = el('label', 'Gmail sending account');
+    const label = el('label', 'Sending account');
     const select = el('select');
     select.name = 'sender';
     select.add(new Option('Choose later', ''));
@@ -1321,7 +1334,7 @@ function renderSetup() {
     label.append(select);
     form.append(label);
     if (!saved.sender.connected) {
-      form.append(setupLink(state.mailboxes.length ? 'Manage Gmail connection' : 'Connect Gmail', 'company/mailboxes'));
+      form.append(setupLink(state.mailboxes.length ? 'Manage mailboxes' : 'Connect Gmail', 'company/mailboxes'));
     }
     setupSave(form, data => {
       const {sender, ...campaign} = Object.fromEntries(data);
@@ -1330,7 +1343,7 @@ function renderSetup() {
     panel.append(form);
   } else if (step === 'prospects') {
     panel.append(el('h3', 'Find prospects'));
-    panel.append(el('p', 'LeadEngine uses saved targeting and may use search provider credits. Review matches before adding drafts.'));
+    panel.append(el('p', 'LeadEngine charges one credit per new work email revealed, up to 10 per search. Importing a preview is free.'));
     const research = el('button', 'Find prospects', 'secondary');
     research.onclick = openDiscovery;
     panel.append(research);
@@ -1526,10 +1539,16 @@ function openDiscovery() {
     button('Review setup', () => { dialog.close(); location.hash = 'setup'; });
     return;
   }
+  if (!state.billing.remaining.research) {
+    body.append(el('p','No discovery credits left. See your reset date and plans in Billing.'));
+    button('View billing',()=>{dialog.close();location.hash='billing';});
+    return;
+  }
   body.append(el('p','LeadEngine is checking public sources for new work emails in ' + state.campaign.geo + '…'));
   run(async () => {
     const preview = await post('research', {});
-    body.replaceChildren(el('h3', preview.candidates.length + ' new matches'),
+    await load();
+    body.replaceChildren(el('h3', preview.candidates.length + ' matches · ' + preview.charged + ' credits used'),
       el('p', preview.candidates.length ? 'Select public contacts to recheck and add as unverified drafts.' : 'No new public work emails found. Try broader targeting in Campaign.'));
     const choices = [];
     for (const row of preview.candidates) {

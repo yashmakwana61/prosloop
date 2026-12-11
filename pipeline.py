@@ -15,6 +15,8 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 import providers
+import billing
+import mail_transport
 
 DATABASE = ContextVar('database', default=None)
 
@@ -47,15 +49,30 @@ def load():
     with closing(sqlite3.connect(database_path())) as db:
         db.execute('CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
         row = db.execute('SELECT data FROM workspace WHERE id=1').fetchone()
-    return json.loads(row[0]) if row else {
+    if row:
+        state=json.loads(row[0])
+        for item in [state,*state.get('mailboxes',{}).values()]:
+            if item.get('tokens',{}).get('encrypted_gmail'):
+                item['tokens']=mail_transport.decrypt(item['tokens']['encrypted_gmail'])
+        return state
+    return {
         'profile': {}, 'campaign': {'count': 5, 'geo': '', 'daily': 5, 'cap': 2},
         'prospects': [], 'tokens': {}, 'sender': '', 'oauth': '', 'notice': '', 'attempts': []}
 
 
-def save(state):
-    with closing(sqlite3.connect(database_path())) as db:
-        with db:
-            db.execute('INSERT OR REPLACE INTO workspace VALUES (1, ?)', (json.dumps(state),))
+def save(state, *, transaction=None):
+    if os.getenv('LOOP_MAIL_KEY') or len(os.getenv('LOOP_SESSION_KEY',''))>=32:
+        state={**state,'mailboxes':{k:dict(v) for k,v in mailboxes(state).items()}}
+        for item in [state,*state['mailboxes'].values()]:
+            if item.get('tokens') and not item['tokens'].get('sealed'):
+                item['tokens']={'encrypted_gmail':mail_transport.encrypt(item['tokens'])}
+    sql = 'INSERT OR REPLACE INTO workspace VALUES (1, ?)'
+    params = (json.dumps(state),)
+    if transaction is not None:
+        transaction.execute(sql,params)
+        return
+    with closing(sqlite3.connect(database_path())) as db, db:
+        db.execute(sql,params)
 
 
 def mailboxes(state):
@@ -70,7 +87,10 @@ def mailboxes(state):
 def connect_mailbox(state, email, tokens):
     boxes = mailboxes(state)
     key = email.lower()
+    billing.require_mailbox(state,key)
     box = boxes.setdefault(key, dict(email=email, name='', signature='', signature_html='', daily=5, paused=False))
+    if box.get('kind') and not tokens.get('sealed'):
+        raise ValueError('Reconnect this account using the original provider.')
     box.update(tokens=tokens, error=False)
     state['sender'] = state.get('sender') or email
     if key == state['sender'].lower():
@@ -85,7 +105,7 @@ def sending_settings(state):
 def selected_mailbox(state):
     boxes = mailboxes(state)
     selected = sending_settings(state)
-    eligible = [key for key in selected['accounts'] if key in boxes and boxes[key].get('tokens')
+    eligible = [key for key in selected['accounts'] if key in boxes and billing.mailbox_allowed(state,key) and boxes[key].get('tokens')
                 and not (boxes[key].get('paused') or boxes[key].get('error'))]
     if not eligible:
         return ''
@@ -128,7 +148,7 @@ def add(state, prospects):
         if not p['email'] or p['email'] in existing:
             continue
         existing.add(p['email'])
-        p.update(id=secrets.token_hex(8), status='Draft', due=None, sent=0, seen=[], reply='',
+        p.update(campaign_id=state.get('campaign_id','main'),id=secrets.token_hex(8), status='Draft', due=None, sent=0, seen=[], reply='',
                  subject='', draft='', followup='', cap=None)
         p['subject'], p['draft'], p['followup'] = draft(p, state['profile'])
         state['prospects'].append(p)
@@ -253,6 +273,9 @@ def queue(state, p, data, live, now, *, sender_override=None):
         raise ValueError('Choose a connected Gmail mailbox and enable live mode before authorizing a real sequence.')
     if not p['demo'] and 'expected_sender' in data and data['expected_sender'] != sender_key:
         raise ValueError('The available sender changed. Refresh and review the sender before authorizing.')
+    if not p['demo']:
+        billing.require_mailbox(state,sender_key)
+        billing.allowance(state,'emails')
     mailbox = mailboxes(state).get(sender_key, {})
     subject, first, followup = (str(data.get(key, '')).strip() for key in ('subject', 'draft', 'followup'))
     if not subject or '\n' in subject or '\r' in subject or not first or (state['campaign']['cap'] and not followup and data.get('followups') is None):
@@ -298,7 +321,9 @@ def queue(state, p, data, live, now, *, sender_override=None):
                                    lambda text: personalize(state, p, text, keep_signature=True))
     if html_bodies:
         html_bodies = [signed(message, enabled, True) for message, enabled in zip(html_bodies, signature_flags)]
-    p.update(status='Queued', due=now, followups=followups, subject=subject, draft=first, followup=followup,
+    if not p['demo'] and not campaign_allowed(state,state.get('campaign_id','main')):
+        raise ValueError('This campaign is paused by your plan.')
+    p.update(campaign_id=state.get('campaign_id','main'),status='Queued', due=now, followups=followups, subject=subject, draft=first, followup=followup,
              cap=state['campaign']['cap'] if followups is None else len(followups), approved_sender=mailbox.get('email', ''),
              approved_name=mailbox.get('name', ''),
              followup_delays=delays, html_bodies=html_bodies)
@@ -314,6 +339,8 @@ def apply_reply(p, category, text=''):
 
 
 def get_token(state, mailbox):
+    if 'sealed' in mailbox['tokens']:
+        return mail_transport.token(state,mailbox)
     token = mailbox['tokens']
     if token.get('expires', 0) <= time.time() + 60:
         refreshed = providers.exchange(refresh_token=token['refresh_token'], grant_type='refresh_token')
@@ -327,6 +354,7 @@ def send_test(state, prospect, data):
     box = mailboxes(state).get(key) if isinstance(key, str) else None
     if not box or not box.get('tokens') or box.get('paused'):
         raise ValueError('Choose an available connected mailbox for this test.')
+    billing.require_mailbox(state,key)
     sample = dict(prospect, demo=True, status='Draft')
     now = time.time()
     queue(state, sample, dict(data, followups=[], delays=[]), False, now, sender_override=key)
@@ -337,6 +365,7 @@ def send_test(state, prospect, data):
         raise ValueError('This mailbox has reached its limit of five test emails today.')
     token = get_token(state, box)
     counts[key] = counts.get(key, 0) + 1
+    billing.spend(state,'emails')
     state['test_sends'] = {'date': date, 'counts': counts}
     save(state)
     try:
@@ -344,8 +373,15 @@ def send_test(state, prospect, data):
                        sample['draft'], make_msgid(domain='sales-agent.local'), sender_name=box['name'],
                        html_body=(sample.get('html_bodies') or [None])[0])
     except (RuntimeError, KeyError, ValueError) as error:
-        raise ValueError('Gmail did not confirm the test. Check the mailbox before trying again.') from error
+        raise ValueError('The mailbox did not confirm the test. Check the mailbox before trying again.') from error
     state['notice'] = f'Test sent to {box["email"]}.'
+
+
+def campaign_for(state,prospect):
+    key=prospect.get('campaign_id','main')
+    if key==state.get('campaign_id','main'):
+        return state['campaign']
+    return state['campaign_slots'][key]['campaign']
 
 
 def complete_send(state, prospect, message_id, sent_at, thread=None):
@@ -357,7 +393,7 @@ def complete_send(state, prospect, message_id, sent_at, thread=None):
     delay = delays[prospect['sent']] if prospect['sent'] < len(delays) else 3
     prospect.update(last_message=message_id, sent=prospect['sent'] + 1, status='Waiting', due=sent_at + delay * DAY)
     prospect.pop('pending_send', None)
-    if prospect['sent'] - 1 >= min(prospect['cap'], state['campaign']['cap']):
+    if prospect['sent'] - 1 >= min(prospect['cap'], campaign_for(state,prospect)['cap']):
         apply_reply(prospect, 'Cap reached')
     save(state)
 
@@ -373,6 +409,8 @@ def reconcile_send(state, prospect, retry=False):
     if retry and (not pending.get('not_found_at') or now - pending['not_found_at'] < 120 or now - pending['at'] < 300):
         raise ValueError('Check for the original message first and wait for Gmail indexing before retrying.')
     token = get_token(state, box)
+    if isinstance(token,dict):
+        raise ValueError('Delivery is uncertain. Check your SMTP logs manually. Automatic retry is disabled to avoid duplicates.')
     match = providers.find_sent_message(token, pending['id'], box['email'], prospect['email'])
     if match:
         sent_at = int(match.get('internalDate') or pending['at'] * 1000) / 1000
@@ -391,6 +429,8 @@ def reconcile_send(state, prospect, retry=False):
 
 
 def sync(state, token, sender):
+    if isinstance(token,dict):
+        return mail_transport.sync(state,token,sender)
     for p in state['prospects']:
         if (not p.get('thread') or p.get('approved_sender', '').lower() != sender.lower()
                 or p['status'] in {'Opted out', 'Rejected', 'Bounced'}):
@@ -425,6 +465,17 @@ def sync(state, token, sender):
                     break
 
 
+def campaign_allowed(state, key):
+    slots = list(state.get('campaign_slots',{'main':{}}))
+    return key in slots[:billing.PLANS[billing.plan_name(state)]['campaigns']]
+
+
+def permitted_day(state,now):
+    from zoneinfo import ZoneInfo
+    settings=state.get('onboarding',{})
+    return datetime.fromtimestamp(now,ZoneInfo(settings.get('timezone','UTC'))).weekday() in settings.get('days',list(range(7)))
+
+
 def tick(state, live=False, now=None):
     now = time.time() if now is None else now
     boxes = mailboxes(state)
@@ -442,7 +493,7 @@ def tick(state, live=False, now=None):
             if box.get('error'):
                 box['error'] = False
                 save(state)
-            if not box.get('paused'):
+            if not box.get('paused') and billing.mailbox_allowed(state,key):
                 tokens[key] = token
         except (RuntimeError, ValueError, KeyError):
             if not box.get('error'):
@@ -454,20 +505,32 @@ def tick(state, live=False, now=None):
     for p in state['prospects']:
         if p['status'] not in READY:
             continue
-        if p['sent'] and p['sent'] - 1 >= min(p['cap'], state['campaign']['cap']):
+        campaign_id=p.get('campaign_id','main')
+        campaign=campaign_for(state,p)
+        if not p['demo'] and not campaign_allowed(state,campaign_id):
+            continue
+        if p['sent'] and p['sent'] - 1 >= min(p['cap'], campaign['cap']):
             apply_reply(p, 'Cap reached')
             save(state)
             continue
         key = p.get('approved_sender', '').lower()
+        if not p['demo'] and not permitted_day(state,now):
+            continue
         if p['due'] > now or (not p['demo'] and not (live and key in tokens)):
             continue
-        limit = min(state['campaign']['daily'], p.get('approved_daily', state['campaign']['daily']))
+        limit = min(campaign['daily'], p.get('approved_daily', campaign['daily']))
         if sum(a[1] == p['demo'] for a in state['attempts']) >= limit:
             continue
         if not p['demo']:
             mailbox_limit = min(boxes[key]['daily'], p.get('approved_mailbox_daily') or boxes[key]['daily'])
             if counts.get(key, 0) >= mailbox_limit:
                 continue
+        if not p['demo']:
+            try:
+                billing.spend(state,'emails')
+            except ValueError:
+                state['notice'] = 'Monthly sending allowance reached. Reply tracking remains active.'
+                break
         message_id = make_msgid(domain='sales-agent.local')
         state['attempts'].append([date, p['demo'], key])
         if not p['demo']:

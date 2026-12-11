@@ -13,6 +13,8 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import mail_transport
+import payments
 import accounts
 import app
 import connector
@@ -354,6 +356,15 @@ class Hosted(app.Handler):
             return self.respond(200, auth_page('Verify your email',
                                 email_form('/verify-email', 'Verify email', 'current-password', token),
                                 'Enter the email and password you used to sign up.'), 'text/html; charset=utf-8')
+        if url.path == '/oauth/microsoft':
+            def complete():
+                with app.workspace_lock():
+                    try:
+                        mail_transport.finish(pipeline.load(),params,app.ORIGIN)
+                        return self.respond(303,location='/workspace#company/mailboxes')
+                    except (ValueError, KeyError, RuntimeError):
+                        return self.respond(400,{'error':'Microsoft connection failed. Check mailbox address, OAuth consent and SMTP/IMAP access.'})
+            return self.private(complete)
         if url.path == '/oauth/callback':
             return self.callback(params)
         if url.path == '/':
@@ -364,7 +375,7 @@ class Hosted(app.Handler):
             if not self.cookie_value('__Host-loop-session'):
                 return self.respond(200, login_page(), 'text/html; charset=utf-8')
             return self.private(super().do_GET)
-        if url.path in {'/welcome', '/app.js', '/theme.js', '/style.css', '/google-g.png',
+        if url.path in {'/welcome', '/app.js', '/workspace.js', '/theme.js', '/style.css', '/google-g.png',
                         '/vendor/quill.js', '/vendor/quill.snow.css'}:
             return super().do_GET()
         return self.private(super().do_GET)
@@ -372,6 +383,17 @@ class Hosted(app.Handler):
     def do_POST(self):
         if not self.valid_host():
             return self.respond(403, {'error': 'Use the Loop domain.'})
+        if self.path == '/webhooks/razorpay':
+            try:
+                size = int(self.headers.get('Content-Length','0'))
+                if not 0 < size <= 262144:
+                    raise ValueError()
+                payments.webhook(ROOT, self.rfile.read(size), self.headers, app.workspace_lock)
+                return self.respond(200, {'ok':True})
+            except (ValueError, TypeError, KeyError, AttributeError):
+                return self.respond(400, {'error':'Invalid billing event.'})
+            except RuntimeError:
+                return self.respond(503, {'error':'Please retry this event.'})
         webhook = re.fullmatch(r'/webhooks/calendly/([0-9a-f]{64})', urlsplit(self.path).path)
         if webhook:
             return self.calendly_webhook(webhook[1])

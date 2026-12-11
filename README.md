@@ -110,9 +110,29 @@ Both clients use `https://YOUR_HOST/mcp` (Streamable HTTP). Use the HTTPS origin
 ### Hunter and OpenAI plans
 
 - Set `HUNTER_API_KEY` on the server. For the legacy find_prospects connector tool, without a Brave key, Loop uses Hunter Discover for companies, then Hunter Domain Search and Email Verifier. A Brave key keeps Brave as the company discovery source.
-- Free workspaces receive 10 company research attempts per UTC calendar month. Pro receives 500 company attempts and 500 in-app OpenAI draft requests. One company attempt covers a domain lookup and at most one mailbox verification. Attempts can yield no prospect, and failed paid calls still occupy an allowance slot. Browser and connector usage share the same budget.
-- Set `OPENAI_API_KEY` and optionally `LOOP_OPENAI_MODEL` (default `gpt-6.1-terra`). Loop requests one structured draft with distinct follow-ups. Only a Pro workspace can invoke it. Free users can edit drafts or save copy produced by Claude or ChatGPT.
-- During the pilot, set `LOOP_PAID_WORKSPACES` to a comma-separated list of workspace database stems. Grant Pro only after confirming the account. This is a server-side entitlement, with no checkout or payment synchronization built in.
+- Set OPENAI_API_KEY and optionally LOOP_OPENAI_MODEL for in-app generation. Independently written drafts do not use this allowance.
+
+### Workspace setup and subscriptions
+
+New hosted accounts start at /workspace#onboard. Existing users can resume from Settings > Guided setup. Website suggestions require a click to read the public site and another to apply each value. Mailbox setup can be skipped. Finishing saves preferences without authorizing outreach. Campaigns share contacts, suppression, daily safety limits and workspace credits.
+
+| Plan | USD monthly / yearly | LeadEngine | Paid checks / AI drafts / send attempts per month | Mailboxes / campaigns |
+|---|---|---|---|---|
+| Free | 0 | 75 added monthly, up to 900 per year | 25 / 5 / 500 | 1 / 1 |
+| Founder | 19 / 190 | 1,000 monthly | 500 / 200 / 5,000 | 3 / 5 |
+| Growth | 49 / 490 | 3,500 monthly | 2,000 / 1,000 / 20,000 | 10 / 20 |
+
+Each workspace starts its UTC credit year on first metered access after installation. Free credits accumulate until the anniversary. Purchased credits are used last and carry forward. A new normalized work address costs one credit at preview. Repeat addresses, empty results, personal research submitted for source checking, sheet imports and importing previews cost no discovery credits. The legacy Hunter search also uses verification allowance. Searches stop at zero balance. A workspace can start up to 60 searches per hour. The existing LOOP_PAID_WORKSPACES pilot list maps to Founder until replaced by a subscription.
+
+Open /workspace#billing for usage, receipts and checkout. Refresh both MCP clients after deployment for get_subscription, get_credit_balance, get_usage_summary, estimate_lead_cost and get_upgrade_link. No MCP tool purchases a plan or approves email.
+
+### Release checklist
+
+1. Stop the worker and back up the entire data volume and encryption secrets before upgrading. Keep the workspace database filenames stable. SQLite creates meter and charges tables automatically. Old provider counters are not carried into the new allowance. Restore database and application together if rolling back. Use one application process per data directory.
+2. Set a persistent random LOOP_MAIL_KEY of at least 32 characters before the first upgraded save. The server otherwise uses LOOP_SESSION_KEY. Changing the effective key without re-encryption breaks stored credentials. Gmail tokens are encrypted on the next save. Use a separate data volume and separate keys for staging with SALES_LIVE=0. Check for old landing.html bind mounts that override the image.
+3. For Microsoft, register the HTTPS origin plus /oauth/microsoft as a web redirect. Configure MICROSOFT_CLIENT_ID and MICROSOFT_CLIENT_SECRET and grant delegated offline_access, IMAP.AccessAsUser.All and SMTP.Send. Authenticated SMTP and IMAP must be enabled. Other mailboxes require a public IPv4 hostname, TLS on 465/993 or STARTTLS on 587/143, and a full email address as username. Connection tests only authenticate and select the inbox read-only. Review uncertain SMTP deliveries manually.
+4. Use a dedicated Razorpay test account and data directory first. Create four USD plans with interval 1 and monthly or yearly periods at the prices above. Set the key pair, webhook secret, mode and plan IDs in .env.example on the server. Route HTTPS POST /webhooks/razorpay without rewriting the request body. Subscribe to subscription.charged, subscription.pending, subscription.halted, subscription.cancelled, subscription.expired, subscription.completed, subscription.paused, subscription.resumed, payment_link.paid and refund.processed. Disable any legacy static test checkout.
+5. Check USD eligibility, successful and failed test checkouts, duplicate events, renewal, three days of pending-payment grace, cancellation and refunds. Only signed captured payments grant access. Packs of 250 / 1,000 / 3,000 cost $7 / $19 / $49. Verify each mailbox provider with dedicated staging accounts. Switch to a separate live deployment with live plan IDs and webhook secret only after these checks pass. Never reuse the test volume for production.
 
 The hosted home page is the public ProsLoop landing page. Use /workspace to reach sign-in and the authenticated workspace. For the local build, /welcome opens the landing preview.
 
@@ -158,7 +178,7 @@ from the latest read when saving. Authorization takes place in the workspace UI.
 
 ### LeadEngine in a private ChatGPT plugin
 
-Set `LOOP_LEADENGINE_ENABLED=1` on an isolated ProsLoop instance, then refresh the
+LeadEngine MCP tools are enabled by default. Set LOOP_LEADENGINE_ENABLED=0 to hide them. Refresh the
 tools in the private ChatGPT plugin connected to that instance. Discovery uses
 Brave when `BRAVE_API_KEY` is set, or DuckDuckGo and Bing otherwise. It searches with
 saved campaign criteria and reads company websites for published work addresses.

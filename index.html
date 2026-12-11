@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/vendor/quill.snow.css">
   <link rel="stylesheet" href="/style.css">
   <script src="/vendor/quill.js" defer></script>
+  <script src="/workspace.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body class="workspace">
@@ -17,8 +18,10 @@
       <a href="#pipeline"><span aria-hidden="true">▤</span> Pipeline</a>
       <a href="#campaign"><span aria-hidden="true">◎</span> Campaign</a>
       <a href="#company"><span aria-hidden="true">◫</span> Settings</a>
+      <a href="#billing"><span aria-hidden="true">◈</span> Billing</a>
     </nav>
     <div class="sidebar-footer">
+      <a class="balance-link" id="balance-link" href="#billing"></a>
       <div class="workspace-account" id="workspace-account">Your workspace</div>
       <div id="mode" class="mode">Draft mode</div>
       <form id="logout" method="post" action="/logout" hidden><button class="secondary">Sign out</button></form>
@@ -27,8 +30,10 @@
 
   <main class="workspace-main">
     <div id="notice" role="status" aria-live="polite"></div>
+    <section id="billing" hidden></section>
+    <section id="onboard" hidden></section>
     <section id="company" hidden>
-      <header class="page-head"><div><h1>Settings</h1><p class="intro">Manage your company profile, sending mailbox, and connectors.</p></div></header>
+      <header class="page-head"><div><h1>Settings</h1><p class="intro">Manage your company profile, sending mailbox, and connectors.</p></div><div class="actions"><a href="#billing">Subscription &amp; billing</a><a class="button" href="#onboard">Guided setup</a></div></header>
       <div class="setup-layout">
         <form id="profile" class="panel">
           <h2>Company profile</h2>
@@ -54,6 +59,7 @@
           </section>
           <div class="panel integration-card" id="mailbox-panel" tabindex="-1">
             <div class="integration-heading"><div><h2>Mailboxes</h2><p id="mail-status"></p></div><span class="pill" id="mail-badge"></span></div>
+            <div id="provider-actions" class="actions"></div>
             <div id="mailbox-list" class="mailbox-list"></div>
             <button type="button" id="connect" class="secondary">+ Add Gmail mailbox</button>
             <form id="gmail-client" hidden>
@@ -85,6 +91,7 @@
 
     <section id="campaign" hidden>
       <header class="page-head"><div><h1>Campaign</h1><p class="intro">Find prospects, review their drafts, and authorize sending.</p></div><a class="button" id="setup-entry" href="#setup">Set up campaign</a></header>
+      <div id="campaign-chooser" class="actions"></div>
       <div class="campaign-progress" aria-label="Campaign workflow">
         <button type="button" class="secondary find-leads">1. Find prospects</button>
         <a href="#pipeline" id="review-drafts">2. Review drafts</a>
