@@ -131,6 +131,13 @@ with tempfile.TemporaryDirectory() as scratch:
     engine_workspace = 'd'*64
     engine_cookie, engine_auth = login('loop-chatgpt', engine_workspace)
     engine_token = engine_auth['access_token']
+    with patch.dict(os.environ,{'MICROSOFT_CLIENT_ID':'','MICROSOFT_CLIENT_SECRET':''}):
+        status,response,_=call('/api/mail/microsoft',dict(email='test@example.org'),cookie=engine_cookie,user=True)
+        assert status==400 and 'not configured' in response['error']
+    with patch.dict(os.environ,{'MICROSOFT_CLIENT_ID':'fixture','MICROSOFT_CLIENT_SECRET':'fixture'}):
+        status,response,_=call('/api/mail/microsoft',dict(email='test@example.org'),cookie=engine_cookie,user=True)
+        assert status==200 and response['redirect'].startswith('https://login.microsoftonline.com/')
+
     engine_profile = dict(profile, website='https://seller.example.org')
     assert call('/api/profile',engine_profile,cookie=engine_cookie,user=True)[0] == 200
     assert call('/api/campaign',dict(geo='Kenya', count=20, daily=5, cap=2),cookie=engine_cookie,user=True)[0] == 200
