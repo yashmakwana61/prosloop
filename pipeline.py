@@ -117,10 +117,15 @@ def demo_prospects(campaign, profile):
                  source='', email_source='', demo=True) for i in range(1, campaign['count'] + 1)]
 
 
+def email_key(value):
+    return value.strip().casefold()
+
+
 def add(state, prospects):
-    existing = {p['email'] for p in state['prospects']}
+    existing = {email_key(p['email']) for p in state['prospects']}
     for p in prospects:
-        if p['email'] in existing:
+        p['email'] = email_key(p['email'])
+        if not p['email'] or p['email'] in existing:
             continue
         existing.add(p['email'])
         p.update(id=secrets.token_hex(8), status='Draft', due=None, sent=0, seen=[], reply='',
@@ -132,12 +137,16 @@ def add(state, prospects):
 def draft(p, profile):
     company = profile['company']
     greeting = f'Hi {p["name"]},'
-    detail = f'Given your role as {p["role"]} at {p["company"]}, I thought this might be relevant.'
+    detail = (f'Given your role as {p["role"]} at {p["company"]}, I thought this might be relevant.'
+              if p['role'] else f'I thought this might be relevant to {p["company"]}.')
     if p['signal']:
         detail += f' I found this in my research on {p["company"]}: {p["signal"]}'
     footer = f'{company}\n{profile["website"]}\n\nIf you’d prefer I stop emailing, just reply and let me know.'
-    first = f'{greeting}\n\n{detail}\n\n{profile["profile"]}\n\nIf it’s relevant, here’s my calendar: {profile["booking"]}\n\n{footer}'
-    followup = f'{greeting}\n\nWould a short conversation about {profile["market"]} be useful for {p["company"]}? You can pick a time here: {profile["booking"]}\n\n{footer}'
+    booking = profile.get('booking')
+    invitation = f'If it’s relevant, here’s my calendar: {booking}' if booking else 'Would a short conversation be useful?'
+    next_step = f' You can pick a time here: {booking}' if booking else ''
+    first = f'{greeting}\n\n{detail}\n\n{profile["profile"]}\n\n{invitation}\n\n{footer}'
+    followup = f'{greeting}\n\nWould a short conversation about {profile["market"]} be useful for {p["company"]}?{next_step}\n\n{footer}'
     return f'A quick question for {p["company"]}', first, followup
 
 
@@ -452,11 +461,13 @@ def tick(state, live=False, now=None):
         key = p.get('approved_sender', '').lower()
         if p['due'] > now or (not p['demo'] and not (live and key in tokens)):
             continue
-        limit = state['campaign']['daily']
+        limit = min(state['campaign']['daily'], p.get('approved_daily', state['campaign']['daily']))
         if sum(a[1] == p['demo'] for a in state['attempts']) >= limit:
             continue
-        if not p['demo'] and counts.get(key, 0) >= boxes[key]['daily']:
-            continue
+        if not p['demo']:
+            mailbox_limit = min(boxes[key]['daily'], p.get('approved_mailbox_daily') or boxes[key]['daily'])
+            if counts.get(key, 0) >= mailbox_limit:
+                continue
         message_id = make_msgid(domain='sales-agent.local')
         state['attempts'].append([date, p['demo'], key])
         if not p['demo']:

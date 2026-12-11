@@ -16,13 +16,13 @@ TOKEN = 'https://oauth2.googleapis.com/token'
 SCOPES = ['https://www.googleapis.com/auth/gmail.' + name for name in ('readonly', 'send')]
 
 
-def request(url, data=None, headers=None, form=False):
+def request(url, data=None, headers=None, form=False, timeout=24):
     headers = dict(headers or {})
     if data is not None:
         headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
         data = (urlencode(data) if form else json.dumps(data)).encode()
     try:
-        with urlopen(Request(url, data, headers), timeout=24) as response:
+        with urlopen(Request(url, data, headers), timeout=timeout) as response:
             return response.status, json.load(response)
     except HTTPError as error:
         raise RuntimeError(f'{urlsplit(url).hostname} returned HTTP {error.code}') from None
@@ -57,11 +57,20 @@ def verify_email(email):
         raise
 
 
+TARGET_FIELDS = {'industry': 'Industries', 'company_size': 'Company size',
+                 'roles': 'Buyer titles', 'keywords': 'Buying signals or keywords'}
+
+
 def research(profile, campaign, existing, charge=None):
     brave, hunter = os.getenv('BRAVE_API_KEY'), os.getenv('HUNTER_API_KEY')
     if not hunter:
         raise ValueError('Set HUNTER_API_KEY to run real research.')
     query = f'{profile["market"]} companies in {campaign["geo"]}'
+    for key in ('industry', 'company_size', 'keywords'):
+        if campaign.get(key):
+            query += f' {TARGET_FIELDS[key]}: {campaign[key]}'
+    roles = [re.compile(r'(?<!\w)' + re.escape(role.strip().casefold()) + r'(?!\w)')
+             for role in campaign.get('roles', '').split(',') if role.strip()]
     if brave:
         _, payload = request('https://api.search.brave.com/res/v1/web/search?' +
                              urlencode({'q': query + ' official website', 'count': 20}),
@@ -87,16 +96,21 @@ def research(profile, campaign, existing, charge=None):
             lookups += 1
         _, payload = request('https://api.hunter.io/v2/domain-search?' + urlencode({
             'domain': site, 'api_key': hunter, 'limit': 5, 'type': 'personal',
-            'required_field': 'full_name,position', 'seniority': 'executive,senior'}))
+            'required_field': 'full_name,position',
+            **({} if roles else {'seniority': 'executive,senior'})}))
         company = payload.get('data', {})
         for contact in company.get('emails', []):
+            title = contact.get('position') or ''
+            if roles and not any(role.search(title.casefold()) for role in roles):
+                continue
             email = (contact.get('value') or '').lower()
             sources = [s['uri'] for s in contact.get('sources', []) if s.get('uri')]
             if not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+', email) or email in existing or not sources:
                 continue
             verification = verify_email(email)
             if verification == 'valid':
-                found.append(dict(email=email, name=contact['first_name'], company=company.get('organization') or site,
+                name = ' '.join(filter(None, (contact.get('first_name'), contact.get('last_name')))) or email.split('@')[0]
+                found.append(dict(email=email, name=name, company=company.get('organization') or site,
                                   role=contact['position'], signal=plain(result.get('description'))[:240],
                                   source=result['url'], email_source=sources[0], demo=False, verification='valid'))
                 existing.add(email)

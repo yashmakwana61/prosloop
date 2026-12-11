@@ -1,0 +1,71 @@
+name: ProsLoop container
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node --check app.js
+      - run: bash tests/rollout.sh
+      - run: docker build -t "prosloop:$GITHUB_SHA" .
+      - name: Run isolated tests in release image
+        run: |
+          docker run --rm -v "$PWD/tests:/app/tests:ro" --entrypoint sh "prosloop:$GITHUB_SHA" -ec '
+            for test in tests/test_*.py; do python "$test"; done'
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: docker save "prosloop:$GITHUB_SHA" | gzip -1 > release.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: container
+          path: release.tar.gz
+          retention-days: 1
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency:
+      group: production-vps
+      cancel-in-progress: false
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: container
+      - name: Deploy tested image to VPS
+        env:
+          HOST: ${{ secrets.VPS_HOST }}
+          USERNAME: ${{ secrets.VPS_USER }}
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          PORT: ${{ vars.VPS_PORT || '22' }}
+          APP_DIR: ${{ vars.VPS_APP_DIR }}
+          SERVICE: ${{ vars.VPS_SERVICE || 'prosloop' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]] || { echo "Superseded by newer main"; exit 0; }
+          [[ "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$USERNAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ ]]
+          [[ "$PORT" =~ ^[0-9]+$ && "$APP_DIR" =~ ^/[a-zA-Z0-9_./-]+$ && "$SERVICE" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]
+          umask 077
+          d=$(mktemp -d)
+          trap 'rm -f "$d/key" "$d/hosts"' EXIT
+          printf '%s\n' "$KEY" > "$d/key"
+          printf '%s\n' "$HOST_KEYS" > "$d/hosts"
+          remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/hosts" -i "$d/key" -p "$PORT" "$USERNAME@$HOST")
+          "${remote[@]}" docker load < release.tar.gz
+          "${remote[@]}" "bash -s -- $APP_DIR $SERVICE prosloop:$GITHUB_SHA" < deploy/rollout.sh
