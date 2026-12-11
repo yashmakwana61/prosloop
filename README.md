@@ -59,7 +59,7 @@ Set these environment variables in the same PowerShell session before starting t
 
 In Google Cloud, enable the Gmail API and create a **Web application** OAuth client. Register the exact redirect URI `http://127.0.0.1:8000/oauth/callback` (adjust it if you change the port). Configure the consent screen and add the operator as a test user if your Google project is in testing. Connect Gmail from onboarding. You can also select the downloaded Web OAuth client JSON in Company onboarding instead of setting the two Google environment variables. The local database then stores the client ID and secret alongside the mailbox connection. Treat the database as private. The app requests offline access with the Gmail read-only and send scopes. Google may require verification or additional steps depending on OAuth audience and publishing status. See [Google’s server-side Gmail OAuth instructions](https://developers.google.com/workspace/gmail/api/auth/web-server) and [scope guidance](https://developers.google.com/workspace/gmail/api/auth/scopes).
 
-Real research can run in draft mode and may consume provider credits. The requested count is an upper bound. The app takes up to one named senior contact per search-result domain and requires a public contact source and a Hunter verifier result of valid. Search results and contacts still need your review for fit. See [Brave Search](https://api-dashboard.search.brave.com/documentation/services/web-search) and [Hunter API](https://hunter.io/api-documentation/v2).
+Real research can run in draft mode and may consume provider credits. The requested count is an upper bound. The legacy Hunter connector takes up to one named senior contact per search-result domain and requires a public contact source and a Hunter verifier result of valid. Search results and contacts still need your review for fit. See [Brave Search](https://api-dashboard.search.brave.com/documentation/services/web-search) and [Hunter API](https://hunter.io/api-documentation/v2).
 
 For a real sequence, restart with `SALES_LIVE=1`, connect your account, expand a verified prospect, and explicitly authorize the displayed initial email and follow-up. Only that mailbox can deliver the sequence. Gmail sends threaded follow-ups. For a live delivery check, use a verified business mailbox you control or whose owner explicitly agreed to receive the check.
 
@@ -73,7 +73,7 @@ A calendar link click alone does not confirm a booking. The app recognizes expli
 
 Run one Python process continuously on a private machine or VM with outbound HTTPS access and a persistent writable disk. Open the UI on the same machine, or forward its loopback port privately with the same local port and OAuth redirect. The app binds to loopback and is designed for a single trusted operator. Keep the SQLite file and backups private because they contain mailbox tokens and prospect data. Restart with the same database to resume scheduled work. Keep any booking relay private or expose only its authenticated webhook path through an HTTPS adapter. The app is delivered locally and has no public hosting requirement.
 
-Publicly listed prospects can be reviewed as drafts. With HUNTER_API_KEY configured, open one and select **Verify mailbox**. Live authorization for that prospect unlocks after Hunter reports a valid mailbox, Gmail is connected, and live mode is enabled. BRAVE_API_KEY is needed only for automated prospect discovery.
+Publicly listed prospects can be reviewed as drafts. With HUNTER_API_KEY configured, open one and select **Verify mailbox**. Live authorization for that prospect unlocks after Hunter reports a valid mailbox, Gmail is connected, and live mode is enabled. LeadEngine supports public search without a Brave key.
 
 ## Hosted ProsLoop
 
@@ -109,7 +109,7 @@ Both clients use `https://YOUR_HOST/mcp` (Streamable HTTP). Use the HTTPS origin
 
 ### Hunter and OpenAI plans
 
-- Set `HUNTER_API_KEY` on the server. Without a Brave key, Loop uses Hunter Discover for companies, then Hunter Domain Search and Email Verifier. A Brave key keeps Brave as the company discovery source.
+- Set `HUNTER_API_KEY` on the server. For the legacy find_prospects connector tool, without a Brave key, Loop uses Hunter Discover for companies, then Hunter Domain Search and Email Verifier. A Brave key keeps Brave as the company discovery source.
 - Free workspaces receive 10 company research attempts per UTC calendar month. Pro receives 500 company attempts and 500 in-app OpenAI draft requests. One company attempt covers a domain lookup and at most one mailbox verification. Attempts can yield no prospect, and failed paid calls still occupy an allowance slot. Browser and connector usage share the same budget.
 - Set `OPENAI_API_KEY` and optionally `LOOP_OPENAI_MODEL` (default `gpt-6.1-terra`). Loop requests one structured draft with distinct follow-ups. Only a Pro workspace can invoke it. Free users can edit drafts or save copy produced by Claude or ChatGPT.
 - During the pilot, set `LOOP_PAID_WORKSPACES` to a comma-separated list of workspace database stems. Grant Pro only after confirming the account. This is a server-side entitlement, with no checkout or payment synchronization built in.
@@ -138,3 +138,53 @@ Both destinations must be new directories. Backup and restore verify SQLite inte
 ## License
 
 ProsLoop’s source is available under the [MIT License](LICENSE). The bundled Quill editor is distributed under its [BSD license](vendor/quill.LICENSE). Google’s sign-in mark is a separate brand asset and is subject to [Google’s branding guidelines](https://developers.google.com/identity/branding-guidelines).
+
+### Guided campaign setup
+
+Open **Campaign → Set up campaign**. ProsLoop stores one campaign per workspace.
+Saving setup updates that campaign and the shared company profile. Saved edits and
+selected draft prospects are available under **Resume setup** after signing in again.
+You can save before connecting Gmail. Research and AI drafting run only when requested.
+
+The final review validates the selected mailbox, verified addresses and saved
+messages. Authorizing queues the reviewed sequences for the scheduler. A changed
+review must be reopened before it can be authorized. Saved setup alone never
+queues outreach. Existing databases need no migration.
+
+Authenticated Claude and ChatGPT clients can use get_campaign_setup and
+save_campaign_setup to read blockers and save explicit changes. Use the revision
+from the latest read when saving. Authorization takes place in the workspace UI.
+
+
+### LeadEngine in a private ChatGPT plugin
+
+Set `LOOP_LEADENGINE_ENABLED=1` on an isolated ProsLoop instance, then refresh the
+tools in the private ChatGPT plugin connected to that instance. Discovery uses
+Brave when `BRAVE_API_KEY` is set, or DuckDuckGo and Bing otherwise. It searches with
+saved campaign criteria and reads company websites for published work addresses.
+The preview contains sources for the person and address and expires after 30 minutes.
+
+Try asking: “Read my campaign criteria. Find up to five matching leads with
+LeadEngine and show me their sources. Wait for me to select which leads to import.”
+After selecting leads, ask ChatGPT to import the selected candidates, use their
+source evidence to write personalized sequences, and save the sequences as drafts.
+Review them in **Pipeline** and use **Verify mailbox** in ProsLoop. Live sending
+still requires mailbox verification and explicit authorization.
+
+## Pipeline imports and ChatGPT
+
+Install requirements-hosted.txt for local runs too. On Pipeline, choose **Import sheet**. Upload a UTF-8 CSV or first worksheet of an XLSX, map name, company and work email, optionally job title and research note, then test. Correct all errors before importing. Limits are 2 MiB, 80 columns and 1,000 contacts. Use values only. Testing writes no records. Changing the sheet, mapping, profile or matching addresses can require another test. All inserted contacts start as unverified drafts.
+
+**Find prospects** uses LeadEngine with the saved campaign and previews up to ten new matches. Configured search provider credits may apply. Select matches to recheck their sources and add drafts. The most recent search replaces the workspace preview. Both paths skip addresses already present in any stage, ignoring case and surrounding spaces. This does not merge separate addresses for the same person or remove historical duplicates.
+
+Select up to 20 visible real drafts or filter the pipeline down to that many. **ChatGPT sequences** shows the prompt for those IDs. Use **Copy & open ChatGPT**, paste into a chat with the correct ProsLoop connector enabled and submit. Review connector permissions. Saving replaces existing sequence content. Refresh drafts to review. Verification and sending approval stay in ProsLoop.
+
+## Automatic container deployment
+
+Pull requests to main build and test the Linux amd64 container without deployment credentials. Pushes to main and manual runs on main deploy the tested image over SSH. No registry credentials are required.
+
+1. Use an existing single-replica Docker Compose v2 service on the VPS with Bash, flock and Docker access. Set its image to **prosloop:current**, pull_policy to **never**, with an existing writable persistent mount at **/data**, HTTPS SALES_ORIGIN, LOOP_SESSION_KEY and your existing environment, network and reverse proxy settings. Keep one scheduler. If using docker run, first back up /data, tag the running image as prosloop:current and migrate the existing settings and volume to Compose in a maintenance window. Stop the old instance before starting Compose. Check /healthz and your workspace before enabling deployment. The workflow refuses an unrecognized running image tag or missing /data mount.
+2. Restrict the GitHub **production** environment to main. Add secrets VPS_HOST (hostname only), VPS_USER, VPS_SSH_KEY (dedicated private key) and VPS_KNOWN_HOSTS (verified OpenSSH host-key line, with [host]:port for custom ports). Install its public key on the VPS. Docker privileges are highly sensitive. Protect main and review changes to workflow and deployment files.
+3. Set environment variable VPS_APP_DIR to the absolute writable Compose project directory, VPS_SERVICE to the service name (default prosloop) and VPS_PORT to the SSH port (default 22). Use the same Compose project name and files as the running service. Keep application secrets on the server.
+4. Run **ProsLoop container** on main. Verify Actions logs and public /healthz. The script recreates only the selected service and checks its internal /healthz. Startup failure triggers an attempt to restore the previous image, also tagged prosloop:previous. This does not restore data. Keep independent backups and monitor disk usage for old release tags.
+

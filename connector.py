@@ -13,8 +13,10 @@ from contextlib import contextmanager
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import app
+import campaign_setup
 import integrations
 import pipeline
+import providers
 
 SCOPE = 'loop:drafts'
 RESOURCE = app.ORIGIN + '/mcp'
@@ -36,6 +38,16 @@ def client_callbacks():
     if parsed.scheme == 'https' and parsed.netloc == 'chatgpt.com' and not parsed.query and not parsed.fragment:
         result['loop-chatgpt'] = override
     return result
+
+
+def valid_callback(client, redirect):
+    if not redirect:
+        return False
+    if client_callbacks().get(client) == redirect:
+        return True
+    review = os.getenv('LOOP_CHATGPT_REVIEW_CALLBACK', '')
+    return client == 'loop-chatgpt' and redirect == review and bool(
+        re.fullmatch(r'https://chatgpt\.com/connector/oauth/[A-Za-z0-9_-]+', review))
 
 
 def digest(value):
@@ -60,9 +72,25 @@ def schema(**properties):
 
 
 STRING = {'type':'string'}
+PROFILE_FIELDS = {key: {'type': 'string', 'description': label, 'maxLength': 2500}
+                  for key, label in campaign_setup.PROFILE.items()}
+CAMPAIGN_FIELDS = {
+    'geo': {'type': 'string', 'description': 'Target geography', 'maxLength': 2500},
+    **{key: {'type': 'string', 'description': label, 'maxLength': 250}
+       for key, label in providers.TARGET_FIELDS.items()},
+    **{key: {'type': 'integer', 'description': label, 'minimum': low, 'maximum': high}
+       for key, (low, high, label) in campaign_setup.LIMITS.items()},
+}
 IMPORT_FIELDS = schema(name=STRING, company=STRING, role=STRING, email=STRING,
                        source=STRING, email_source=STRING, signal=STRING)
 TOOLS = [
+    ('get_campaign_setup', 'Read saved campaign setup, specific blockers and the review summary. Does not authorize sending.', schema()),
+    ('save_campaign_setup', 'Save explicit setup edits. This overwrites the supplied saved company or campaign fields and replaces the sender or selected prospects when supplied. Read the current revision first and confirm the exact changes with the user. Does not queue email.',
+     schema(revision=STRING, changes={'type': 'object', 'properties': {
+         'profile': {'type': 'object', 'properties': PROFILE_FIELDS, 'additionalProperties': False},
+         'campaign': {'type': 'object', 'properties': CAMPAIGN_FIELDS, 'additionalProperties': False}, 'sender': STRING,
+         'prospects': {'type': 'array', 'items': STRING}}, 'additionalProperties': False})),
+
     ('find_prospects', 'Find and save verified B2B prospects using this workspace’s campaign criteria. Each attempted company uses a monthly research credit.', schema(count={'type':'integer','minimum':1,'maximum':20})),
     ('import_prospects', 'Save prospects you researched independently. Use only work emails explicitly published at email_source. No Hunter credits are used. Imports are drafts pending deliverability verification and cannot send email.',
      schema(prospects={'type':'array','minItems':1,'maxItems':20,'items':IMPORT_FIELDS})),
@@ -73,12 +101,64 @@ TOOLS = [
 ]
 
 
+LEADENGINE_TOOLS = [
+    ('preview_researched_leads', 'Check ChatGPT-researched contacts against official HTTPS directory pages listing the name, role and work email together. Returns eligible candidate IDs and reasons for exclusions. Ask for selection before import.',
+     schema(contacts={'type':'array','minItems':1,'maxItems':10,
+                      'items':schema(name=STRING, company=STRING, role=STRING, email=STRING, source=STRING)})),
+    ('preview_public_leads', 'Search public company websites using saved ProsLoop criteria. Show the named leads, exact published work email sources and fit, and ask which to import. Saves only a temporary workspace preview. Never queues or sends mail.',
+     schema(count={'type':'integer','minimum':1,'maximum':10})),
+    ('import_public_lead_drafts', 'After the user selects exact candidates from preview_public_leads or preview_researched_leads, recheck their evidence and import them as drafts pending ProsLoop mailbox verification. Never queues or sends mail.',
+     schema(preview_id=STRING, candidate_ids={'type':'array','minItems':1,'maxItems':10,'items':STRING})),
+]
+
+
+def available_tools():
+    return TOOLS + LEADENGINE_TOOLS if os.getenv('LOOP_LEADENGINE_ENABLED') == '1' else TOOLS
+
+
+def leadengine_tool(name, args):
+    import leadengine_adapter as engine
+
+    if not engine.SEARCH_SLOTS.acquire(blocking=False):
+        raise ValueError('Public research is busy. Try again shortly.')
+    try:
+        if name == 'preview_researched_leads':
+            with app.workspace_lock():
+                state = pipeline.load()
+                engine.research_snapshot(state, 1)
+                revision = engine.criteria_revision(state)
+            matches, excluded = engine.check_researched(args['contacts'])
+            with app.workspace_lock():
+                result = engine.save_preview(pipeline.load(), revision, matches, len(args['contacts']), researched=True)
+                return dict(result, excluded=excluded)
+        if name == 'preview_public_leads':
+            with app.workspace_lock():
+                state = pipeline.load()
+                snapshot = engine.research_snapshot(state, args['count'])
+                revision = engine.criteria_revision(state)
+            matches = engine.discover(snapshot)
+            with app.workspace_lock():
+                return engine.save_preview(pipeline.load(), revision, matches, args['count'])
+        with app.workspace_lock():
+            state = pipeline.load()
+            reviewed = engine.reviewed_rows(state, args['preview_id'], args['candidate_ids'])
+            researched = state['leadengine_preview'].get('researched', False)
+        engine.confirm_evidence(reviewed, researched=researched)
+        with app.workspace_lock():
+            state = pipeline.load()
+            current = engine.reviewed_rows(state, args['preview_id'], args['candidate_ids'])
+            if current != reviewed:
+                raise ValueError('The preview changed while checking evidence. Run a new preview.')
+            return import_prospects(state, current)
+    finally:
+        engine.SEARCH_SLOTS.release()
+
+
 def import_prospects(state, prospects):
-    if not state['profile']:
-        raise ValueError('Save company onboarding in ProsLoop before importing leads.')
+    campaign_setup.profile_values(state['profile'])
     if not isinstance(prospects, list) or not 1 <= len(prospects) <= 20:
         raise ValueError('Import between 1 and 20 prospects per request.')
-    existing = {row['email'].casefold() for row in state['prospects']}
+    existing = {pipeline.email_key(row['email']) for row in state['prospects']}
     added, duplicates = [], []
     for item in prospects:
         if not isinstance(item, dict) or item.keys() != IMPORT_FIELDS['properties'].keys():
@@ -86,7 +166,7 @@ def import_prospects(state, prospects):
         if any(not isinstance(value, str) or not value.strip() or len(value) > 2000 for value in item.values()):
             raise ValueError('Fill all prospect fields with up to 2,000 characters each.')
         row = {key: value.strip() for key, value in item.items()}
-        email = row['email'].lower()
+        email = pipeline.email_key(row['email'])
         if len(email) > 254 or not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+', email):
             raise ValueError('Use a valid work email address for each prospect.')
         for key in ('source', 'email_source'):
@@ -107,8 +187,25 @@ def import_prospects(state, prospects):
 
 def dispatch(name, args):
     state = pipeline.load()
+    if name in {'get_campaign_setup', 'save_campaign_setup'}:
+        if name == 'save_campaign_setup':
+            campaign_setup.save(state, args)
+            pipeline.save(state)
+        result = campaign_setup.review(state, app.LIVE)
+        result.pop('review_token', None)
+        result['save_fields'] = {
+            'changes.profile': campaign_setup.PROFILE,
+            'changes.campaign': {key: field['description'] for key, field in CAMPAIGN_FIELDS.items()},
+            'limits': {key: [low, high] for key, (low, high, _) in campaign_setup.LIMITS.items()},
+        }
+        result['mailboxes'] = app.public(state, include_setup=False)['mailboxes']
+        for box in result['mailboxes']:
+            box.pop('signature', None)
+            box.pop('signature_html', None)
+        return result
     if name == 'get_campaign_criteria':
-        return {'target_market': state['profile'].get('market', ''), 'geography': state['campaign'].get('geo', '')}
+        return {'target_market': state['profile'].get('market', ''), 'geography': state['campaign'].get('geo', ''),
+                **{key: state['campaign'][key] for key in providers.TARGET_FIELDS if state['campaign'].get(key)}}
     if name == 'list_prospects':
         return [integrations.prospect_summary(row) for row in state['prospects'][-50:] if not row['demo']]
     if name == 'find_prospects':
@@ -119,7 +216,7 @@ def dispatch(name, args):
     if row['demo']:
         raise ValueError('Choose a real prospect in Loop.')
     if name == 'get_sequence_context':
-        return {'company':state['profile'], 'prospect':integrations.prospect_summary(row),
+        return {'company':state['profile'], 'prospect':dict(integrations.prospect_summary(row), email_source=row.get('email_source', '')),
                 'max_followups':state['campaign']['cap']}
     if name == 'save_sequence_draft':
         return integrations.save_draft(state, row, args['subject'], args['initial'], args['followups'])
@@ -192,8 +289,7 @@ class Connector:
     def approval(self, query, submit=False):
         workspace = self.workspace()
         client, redirect, challenge = (query.get(key,'') for key in ('client_id','redirect_uri','code_challenge'))
-        callbacks = client_callbacks()
-        if (not redirect or callbacks.get(client) != redirect or query.get('response_type') != 'code'
+        if (not valid_callback(client, redirect) or query.get('response_type') != 'code'
                 or query.get('resource',RESOURCE) != RESOURCE or query.get('scope',SCOPE) != SCOPE
                 or query.get('code_challenge_method') != 'S256' or not isinstance(challenge,str)
                 or not TOKEN_STRUCTURE.fullmatch(challenge) or len(query.get('state','')) > 1024):
@@ -209,7 +305,7 @@ class Connector:
             with db(self.root) as conn:
                 conn.execute('DELETE FROM grants WHERE expires < ?', (int(time.time()),))
                 conn.execute('INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?)',
-                             (digest(code),'code',workspace,client,challenge,int(time.time())+180))
+                             (digest(code),'code',workspace,client,digest(challenge + '\n' + redirect),int(time.time())+180))
             target = redirect + '?' + urlencode({'code':code,'iss':app.ORIGIN,'state':query.get('state','')})
             return self.respond(303, extra={'Location':target})
         fields = {k:query.get(k,'') for k in ('client_id','redirect_uri','code_challenge','code_challenge_method','response_type','state')}
@@ -221,7 +317,12 @@ class Connector:
                 f'<h1>Connect {service} to ProsLoop</h1><p>This allows prospect research and saving sequence drafts in your workspace.</p>'
                 f'<form method="post" action="/connectors/authorize">{hidden}<button>Allow access</button></form></main></body>')
         # Preserve the browser's Origin on the same-origin form POST only.
-        self.respond(200, page.encode(), extra={'Referrer-Policy': 'same-origin'}, content_type='text/html; charset=utf-8')
+        headers = {'Referrer-Policy': 'same-origin'}
+        if client == 'loop-chatgpt' and redirect == os.getenv('LOOP_CHATGPT_REVIEW_CALLBACK'):
+            # The review callback relays back to the Developer Platform.
+            headers['Content-Security-Policy'] = ("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                                                 "form-action 'self' https://chatgpt.com https://platform.openai.com")
+        self.respond(200, page.encode(), extra=headers, content_type='text/html; charset=utf-8')
 
     def token(self):
         data = self.read(form=True)
@@ -243,11 +344,11 @@ class Connector:
                 return self.respond(400, {'error':'invalid_grant'})
             if kind == 'code':
                 verifier = data.get('code_verifier','')
-                redirect = client_callbacks()[client]
-                if not PKCE.fullmatch(verifier) or data.get('redirect_uri') != redirect:
+                redirect = data.get('redirect_uri', '')
+                if not PKCE.fullmatch(verifier) or not valid_callback(client, redirect):
                     return self.respond(400, {'error':'invalid_grant'})
                 proof = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
-                if not hmac.compare_digest(proof,row[1]):
+                if not hmac.compare_digest(digest(proof + '\n' + redirect), row[1]):
                     return self.respond(400, {'error':'invalid_grant'})
             access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             conn.execute('DELETE FROM grants WHERE token=?',(digest(value),))
@@ -286,10 +387,10 @@ class Connector:
             result = {}
         elif method == 'tools/list':
             result = {'tools':[{'name':name,'description':description,'inputSchema':spec,
-                                'annotations':{'readOnlyHint':name in {'list_prospects','get_sequence_context','get_campaign_criteria'},
-                                               'destructiveHint':False,'openWorldHint':name=='find_prospects'},
+                                'annotations':{'readOnlyHint':name in {'list_prospects','get_sequence_context','get_campaign_criteria','get_campaign_setup'},
+                                               'destructiveHint':name=='save_campaign_setup','openWorldHint':name == 'find_prospects' or name in {tool for tool, _, _ in LEADENGINE_TOOLS}},
                                 '_meta':{'securitySchemes':[{'type':'oauth2','scopes':[SCOPE]}]}}
-                               for name,description,spec in TOOLS]}
+                               for name,description,spec in available_tools()]}
         elif method == 'tools/call':
             result = self.call_tool(incoming.get('params') or {})
         else:
@@ -316,11 +417,14 @@ class Connector:
         try:
             args = params.get('arguments',{})
             name = params.get('name')
-            spec = next((spec for tool,_,spec in TOOLS if tool==name),None)
+            spec = next((spec for tool,_,spec in available_tools() if tool==name),None)
             if not spec or not isinstance(args,dict) or set(args)!=set(spec['required']):
                 raise ValueError('Provide the required arguments for a Loop tool.')
-            with app.workspace_lock():
-                output = dispatch(name,args)
+            if name in {tool for tool, _, _ in LEADENGINE_TOOLS}:
+                output = leadengine_tool(name, args)
+            else:
+                with app.workspace_lock():
+                    output = dispatch(name,args)
             return {'content':[{'type':'text','text':json.dumps(output,ensure_ascii=False)}]}
         except (ValueError, KeyError, RuntimeError, TypeError) as error:
             return {'isError':True,'content':[{'type':'text','text':str(error)}]}

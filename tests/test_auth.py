@@ -19,10 +19,11 @@ with tempfile.TemporaryDirectory() as scratch:
     server = hosted.app.ThreadingHTTPServer(('127.0.0.1', 0), hosted.Hosted)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    def call(path, cookie='', data=None):
+    def call(path, cookie='', data=None, extra_headers=None):
         headers = {'Host':'loop.precisefect.com', 'Cookie':cookie}
         if data is not None:
             headers.update({'Origin':hosted.app.ORIGIN,'Content-Type':'application/x-www-form-urlencoded'})
+        headers.update(extra_headers or {})
         with_connection = http.client.HTTPConnection('127.0.0.1', server.server_port)
         try:
             with_connection.request('GET' if data is None else 'POST', path,
@@ -91,5 +92,10 @@ with tempfile.TemporaryDirectory() as scratch:
     assert json.loads(call('/api/state',email_cookie)[1])['sender'] == ''
     assert b'refresh_token' not in call('/api/state',google_connected)[1]
     assert call('/logout',apple_cookie,{})[0] == 303
+    status, _, headers = call('/logout', apple_cookie, {}, {'Origin': 'null', 'Sec-Fetch-Site': 'same-origin'})
+    assert status == 303 and 'Max-Age=0' in headers['Set-Cookie']
+    assert call('/logout', apple_cookie, {}, {'Origin': 'null', 'Sec-Fetch-Site': 'cross-site'})[0] == 403
+    assert call('/logout', apple_cookie, {}, {'Origin': 'null'})[0] == 403
+    assert call('/logout', apple_cookie, {}, {'Origin': 'https://other.example', 'Sec-Fetch-Site': 'same-origin'})[0] == 403
     server.shutdown()
 print('Passed optional Gmail scopes, later mailbox connection, Apple callback state, email verification, replay rejection, logout and workspace isolation.')

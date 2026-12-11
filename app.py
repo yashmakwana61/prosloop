@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import campaign_setup
 import integrations
 import pipeline as p
 import providers
@@ -31,7 +32,7 @@ def workspace_lock(path=None):
     return LOCKS[hash(str(Path(path or p.database_path()).resolve())) % len(LOCKS)]
 
 
-def public(state):
+def public(state, *, include_setup=True):
     boxes = p.mailboxes(state)
     date = datetime.now(timezone.utc).date().isoformat()
     usage = p.daily_usage(state, date)
@@ -40,13 +41,14 @@ def public(state):
                            'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
                            'last_sync': box.get('last_sync')}
                           for key, box in boxes.items()],
+            **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
             'sending': p.sending_settings(state), 'next_sender': p.selected_mailbox(state),
             'scheduler_at': state.get('scheduler_at'),
             'daily_send_attempts': sum(usage.values()),
             'booking': {key: state.get('calendly', {}).get(key) for key in ('enabled', 'last_received')},
             'board_order': state.get('board_order', []),
             'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': bool(os.getenv('HUNTER_API_KEY')) or mailbox_verifier.available(),
-            'research': bool(os.getenv('HUNTER_API_KEY')),
+            'research': True, 'sandbox': os.getenv('LOOP_DRAFT_SANDBOX') == '1',
             'integrations': {'plan': integrations.plan(), 'usage': integrations.usage(state),
                              'ai_configured': bool(os.getenv('OPENAI_API_KEY'))} if ORIGIN.startswith('https://') else None}
 
@@ -66,19 +68,37 @@ def bounded(data, key, low, high):
 
 
 def change(state, path, data):
-    if path == '/api/profile':
-        profile = fields(data, ('website', 'company', 'profile', 'market', 'booking'))
-        for key in ('website', 'booking'):
-            url = urlsplit(profile[key])
-            if url.scheme != 'https' or not url.hostname or url.username or any(c.isspace() for c in profile[key]):
-                raise ValueError('Website and booking link must be complete HTTPS URLs.')
-        state['profile'] = profile
+    if path in {'/api/profile', '/api/campaign', '/api/sending'} and 'setup_revision' in data:
+        campaign_setup.check_revision(state, data['setup_revision'])
+    if path == '/api/setup':
+        campaign_setup.save(state, data)
+    elif path == '/api/setup/authorize':
+        campaign_setup.authorize(state, data, LIVE)
+    elif path == '/api/profile':
+        state['profile'] = campaign_setup.profile_values(data)
     elif path == '/api/campaign':
-        state['campaign'] = dict(geo=fields(data, ('geo',))['geo'], count=bounded(data, 'count', 1, 20),
-                                 daily=bounded(data, 'daily', 1, 25), cap=bounded(data, 'cap', 0, 5))
+        targeting = {key: state['campaign'][key] for key in providers.TARGET_FIELDS if key in state['campaign']}
+        state['campaign'] = campaign_setup.campaign_values({**targeting, **data})
+    elif path == '/api/pipeline/bulk':
+        ids = data.get('ids')
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 100 or any(not isinstance(id_, str) for id_ in ids):
+            raise ValueError('Select 1 to 100 prospects.')
+        selected = set(ids)
+        rows = [row for row in state['prospects'] if row['id'] in selected]
+        if len(rows) != len(selected):
+            raise ValueError('One or more selected prospects are unavailable. Refresh the pipeline.')
+        category = data.get('category')
+        if category == 'Review drafts':
+            draft_ids = list(dict.fromkeys([*state.get('setup', {}).get('prospects', []), *(row['id'] for row in rows)]))
+            campaign_setup.save(state, {'revision': data.get('revision'), 'changes': {'prospects': draft_ids}})
+        elif category in ('Meeting booked', 'Rejected', 'Opted out', 'Bounced'):
+            for row in rows:
+                p.apply_reply(row, category, row.get('reply', ''))
+        else:
+            raise ValueError('Choose a bulk action.')
     elif path == '/api/demo':
-        if not state['profile'] or not state['campaign']['geo']:
-            raise ValueError('Save company onboarding and campaign settings first.')
+        campaign_setup.profile_values(state['profile'])
+        campaign_setup.campaign_values(state['campaign'])
         p.add(state, p.demo_prospects(state['campaign'], state['profile']))
     elif path == '/api/tick':
         p.tick(state, LIVE)
@@ -173,7 +193,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Content-Type-Options', 'nosniff')
         if 'Referrer-Policy' not in (extra or {}):
             self.send_header('Referrer-Policy', 'no-referrer')
-        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com https://claude.ai")
+        if 'Content-Security-Policy' not in (extra or {}):
+            self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com https://claude.ai")
         if location:
             self.send_header('Location', location)
         for key, value in (extra or {}).items():
@@ -260,7 +281,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Open this app directly and reload the page.'})
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            limit = 640 * 1024 if self.path in {'/api/draft', '/api/queue'} else 128 * 1024 if self.path == '/api/test-send' else 65536
+            limit = 3 * 1024 * 1024 if self.path.startswith('/api/import/') else 640 * 1024 if self.path in {'/api/draft', '/api/queue'} else 128 * 1024 if self.path == '/api/test-send' else 65536
             if not 0 < size <= limit:
                 raise ValueError('Invalid request size.')
             data = json.loads(self.rfile.read(size))
@@ -290,21 +311,19 @@ class Handler(BaseHTTPRequestHandler):
                         prospect['verification'] = 'invalid'
                     p.save(state)
                 return self.respond(200, public(state))
-            if path == '/api/research' and ORIGIN.startswith('https://'):
+            if path in ('/api/research', '/api/research/import'):
+                import connector
+                if path == '/api/research':
+                    return self.respond(200, connector.leadengine_tool('preview_public_leads', {'count': 10}))
+                return self.respond(200, connector.leadengine_tool('import_public_lead_drafts', data))
+            if path in ('/api/import/columns', '/api/import/test', '/api/import/commit'):
+                import lead_import
+                table = lead_import.parse(data)
+                if path.endswith('/columns'):
+                    return self.respond(200, {'headers': table[0], 'example': next(filter(any, table[1:]))})
                 with workspace_lock():
-                    matches = integrations.find(p.load())
-                return self.respond(200, {'message': f'Research returned {len(matches)} verified prospects.'})
-            if path == '/api/research':
-                with workspace_lock():
-                    before = p.load()
-                if not before['profile'] or not before['campaign']['geo']:
-                    raise ValueError('Save company onboarding and campaign settings first.')
-                prospects = providers.research(before['profile'], before['campaign'], {r['email'] for r in before['prospects']})
-                with workspace_lock():
-                    state = p.load()
-                    p.add(state, prospects)
-                    p.save(state)
-                return self.respond(200, {'message': f'Research returned {len(prospects)} verified prospects.'})
+                    result = lead_import.process(p.load(), table, data, CSRF, path.endswith('/commit'))
+                return self.respond(200, result)
             with workspace_lock():
                 state = p.load()
                 if path == '/api/google-client':
@@ -343,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
                 change(state, path, data)
                 p.save(state)
                 self.respond(200, public(state))
-        except (KeyError, ValueError, RuntimeError) as error:
+        except (KeyError, ValueError, RuntimeError, TypeError) as error:
             self.respond(400, {'error': str(error)})
 
 

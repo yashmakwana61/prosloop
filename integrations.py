@@ -4,6 +4,7 @@ import os
 import re
 from datetime import datetime, timezone
 
+import campaign_setup
 import pipeline
 import providers
 
@@ -31,8 +32,8 @@ def reserve(state, kind):
 
 
 def find(state, count=None):
-    if not state['profile'] or not state['campaign']['geo']:
-        raise ValueError('Save company onboarding and campaign settings in Loop first.')
+    campaign_setup.profile_values(state['profile'])
+    campaign_setup.campaign_values(state['campaign'])
     remaining = plan()['research'] - usage(state)['research']
     if remaining <= 0:
         raise ValueError('Your plan has no prospect research credits left this month.')
@@ -79,6 +80,7 @@ def save_draft(state, row, subject, initial, followups, delays=None, html_bodies
 
 
 def ai_draft(state, row):
+    campaign_setup.profile_values(state['profile'])
     key = os.getenv('OPENAI_API_KEY')
     if not key:
         raise ValueError('OpenAI drafting is being configured.')

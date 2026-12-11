@@ -47,9 +47,9 @@ with tempfile.TemporaryDirectory() as scratch:
     def rpc(name, args, token=''):
         return call('/mcp', {'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':name,'arguments':args}}, token=token)
 
-    def login(name, workspace):
+    def login(name, workspace, redirect=None):
         cookie='__Host-loop-session='+hosted.sign(workspace,int(time.time())+60)
-        redirect=connector.CALLBACKS[name]
+        redirect=redirect or connector.CALLBACKS[name]
         verifier='a'*43
         challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
         query=dict(client_id=name,redirect_uri=redirect,code_challenge=challenge,code_challenge_method='S256',
@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory() as scratch:
         status, page, approval_headers = call(approval_url, cookie=cookie)
         assert status == 200 and b'action="/connectors/authorize"' in page
         assert approval_headers['Referrer-Policy'] == 'same-origin'
+        policy = approval_headers['Content-Security-Policy']
+        assert ('https://platform.openai.com' in policy) == (redirect != connector.CALLBACKS[name])
         assert call(approval_url,{**query,'csrf':hosted.app.CSRF},form=True,cookie=cookie)[0] == 403
         status,_,headers=call(approval_url,{**query,'csrf':hosted.app.CSRF},form=True,cookie=cookie,user=True)
         assert status == 303
@@ -66,6 +68,8 @@ with tempfile.TemporaryDirectory() as scratch:
         exchange=dict(client_id=name,redirect_uri=redirect,code=data['code'][0],code_verifier=verifier,
                       grant_type='authorization_code',resource=connector.RESOURCE)
         assert call('/connectors/token',{**exchange,'code_verifier':'b'*43},form=True)[0]==400
+        if redirect != connector.CALLBACKS[name]:
+            assert call('/connectors/token',{**exchange,'redirect_uri':connector.CALLBACKS[name]},form=True)[0]==400
         status,result,_=call('/connectors/token',exchange,form=True)
         assert status==200 and call('/connectors/token',exchange,form=True)[0]==400
         return cookie,result
@@ -84,6 +88,11 @@ with tempfile.TemporaryDirectory() as scratch:
     cookie, auth=login('loop-claude',workspace)
     token=auth['access_token']
     other_cookie, other=login('loop-chatgpt','b'*64)
+    portal_callback='https://chatgpt.com/connector/oauth/review-test'
+    with patch.dict(os.environ, {'LOOP_CHATGPT_REVIEW_CALLBACK':portal_callback}):
+        assert not connector.valid_callback('loop-chatgpt', portal_callback + '-other')
+        login('loop-chatgpt','c'*64,portal_callback)
+        login('loop-chatgpt','b'*64)
     profile = dict(company='EdicAI',website='https://example.com',profile='Education ERP',market='Universities',booking='https://example.com/book')
     assert call('/api/profile',profile,cookie=cookie,user=True)[0]==200
     assert call('/api/state',cookie=cookie)[1]['profile'] == profile
@@ -93,6 +102,88 @@ with tempfile.TemporaryDirectory() as scratch:
     assert call('/api/campaign',dict(geo='Kenya', count=20, daily=5, cap=2),cookie=cookie,user=True)[0]==200
     assert body(rpc('get_campaign_criteria',{},token)) == {'target_market':'Universities','geography':'Kenya'}
     assert body(rpc('get_campaign_criteria',{},other['access_token'])) == {'target_market':'','geography':''}
+    import leadengine_adapter
+
+    company_url = 'https://northstar.test.org'
+    public_page = '''<html><head><title>Northstar Education</title>
+    <script type="application/ld+json">
+    {"@type":"Person","name":"Alex Rivera","jobTitle":"Director"}
+    </script></head><body>
+    <a href="mailto:alex.rivera@northstar.test.org">Alex Rivera</a>
+    <a href="mailto:sales@northstar.test.org">Sales</a>
+    <a href="mailto:alex.rivera@gmail.com">Personal</a>
+    </body></html>'''
+
+    class FixtureFetcher:
+        page = public_page
+
+        def get(self, url):
+            if url.rstrip('/') == company_url:
+                return url, self.page
+            return None
+
+    def fixture_search(query, count):
+        assert 'Kenya' in query
+        return [{'url': company_url, 'title': 'Northstar Education',
+                 'snippet': 'guessed.address@northstar.test.org'}]
+
+    # Use the real ChatGPT OAuth client grant and MCP transport against isolated fixture data.
+    engine_workspace = 'd'*64
+    engine_cookie, engine_auth = login('loop-chatgpt', engine_workspace)
+    engine_token = engine_auth['access_token']
+    engine_profile = dict(profile, website='https://seller.example.org')
+    assert call('/api/profile',engine_profile,cookie=engine_cookie,user=True)[0] == 200
+    assert call('/api/campaign',dict(geo='Kenya', count=20, daily=5, cap=2),cookie=engine_cookie,user=True)[0] == 200
+    with patch.dict(os.environ, {'LOOP_LEADENGINE_ENABLED': '1'}), patch.object(
+        leadengine_adapter, 'PublicFetcher', return_value=FixtureFetcher()
+    ) as fetch_factory, patch.object(leadengine_adapter, 'search_public', side_effect=fixture_search):
+        submitted = dict(name='Alex Rivera', company='Northstar Education', role='Director',
+                         email='alex.rivera@northstar.test.org', source=company_url)
+        preview = body(rpc('preview_researched_leads', {'contacts': [
+            submitted, submitted, dict(submitted, role='Principal'),
+            dict(submitted, email='sales@northstar.test.org'),
+            dict(submitted, email='alex.rivera@gmail.com'),
+            dict(submitted, email='alex.rivera@unrelated.org'),
+        ]}, engine_token))
+        assert preview['found'] == 1 and len(preview['excluded']) == 4, preview
+        assert body(rpc('list_prospects', {}, engine_token)) == []
+        chosen = dict(preview_id=preview['preview_id'], candidate_ids=[preview['candidates'][0]['candidate_id']])
+        fetch_factory.return_value.page = public_page.replace('Director', 'Former Director')
+        assert rpc('import_public_lead_drafts', chosen, engine_token)[1]['result']['isError']
+        fetch_factory.return_value.page = public_page
+        result = body(rpc('preview_public_leads', {'count': 3}, engine_token))
+        assert result['found'] == 1, result
+        candidate = result['candidates'][0]
+        assert candidate['email'] == 'alex.rivera@northstar.test.org'
+        assert body(rpc('list_prospects', {}, engine_token)) == []
+        selection = {'preview_id': result['preview_id'], 'candidate_ids': [candidate['candidate_id']]}
+        assert rpc('import_public_lead_drafts', selection, token)[1]['result']['isError']
+        fetch_factory.return_value.page = public_page.replace('alex.rivera@northstar.test.org', 'removed@northstar.test.org')
+        assert rpc('import_public_lead_drafts', selection, engine_token)[1]['result']['isError']
+        assert body(rpc('list_prospects', {}, engine_token)) == []
+        fetch_factory.return_value.page = public_page
+        imported = body(rpc('import_public_lead_drafts', selection, engine_token))['imported']
+        assert len(imported) == 1 and imported[0]['verification'] == 'source', imported
+        assert body(rpc('import_public_lead_drafts', selection, engine_token))['imported'] == []
+        prospect_id = imported[0]['id']
+        context = body(rpc('get_sequence_context', {'prospect_id': prospect_id}, engine_token))
+        assert 'Alex Rivera' in str(context)
+        sequence = {'prospect_id': prospect_id, 'subject': 'Northstar academic operations',
+                    'initial': 'Hi Alex, as Director at Northstar, would a short ERP walkthrough help?',
+                    'followups': ['Hi Alex, happy to show the academic operations workflow.']}
+        saved = body(rpc('save_sequence_draft', sequence, engine_token))
+        assert saved['status'] == 'Draft'
+        state = call('/api/state',cookie=engine_cookie)[1]
+        row = next(row for row in state['prospects'] if row['id'] == prospect_id)
+        assert row['verification'] == 'source' and row['sent'] == 0 and row['status'] == 'Draft'
+        try:
+            pipeline.queue(state, row, {}, True, int(time.time()))
+        except ValueError as error:
+            assert 'Verify mailbox deliverability' in str(error)
+        else:
+            raise AssertionError('Unverified lead was eligible for authorization')
+
+
     lead = dict(name='Alex', company='Example', role='Director', email='ALEX@example.com',
                 source='https://example.com/team', email_source='https://example.com/team', signal='Education team')
     with patch.dict(os.environ, {'HUNTER_API_KEY': ''}), patch.object(hosted.providers,'request') as request:

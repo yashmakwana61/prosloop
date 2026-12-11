@@ -29,6 +29,19 @@ AUTH_LOCK = threading.Lock()
 WORKER_HEARTBEAT = time.monotonic()
 
 
+def landing_page():
+    page = (app.ROOT / 'landing.html').read_text(encoding='utf-8')
+    checkout_url = os.getenv('PROSLOOP_RAZORPAY_TEST_CHECKOUT_URL', '').strip()
+    if not re.fullmatch(r'https://(?:rzp\.io|rzp\.in)/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+', checkout_url):
+        return page.encode('utf-8')
+    checkout = (
+        f'<p><a class="landing-secondary" href="{html.escape(checkout_url, quote=True)}">'
+        'Open Razorpay test checkout <span aria-hidden="true">↗</span></a></p>'
+        '<p>Use Razorpay test payment details. Test payments do not activate a workspace.</p>'
+    )
+    return page.replace('<!-- razorpay-test-checkout -->', checkout, 1).encode('utf-8')
+
+
 def auth_page(title, body, description=''):
     title = html.escape(title)
     intro = f'<p class="entry-description">{html.escape(description)}</p>' if description else ''
@@ -313,6 +326,11 @@ class Hosted(app.Handler):
         if not self.valid_host():
             return self.respond(403, {'error': 'Use the Loop domain.'})
         url = urlsplit(self.path)
+        if url.path == '/.well-known/openai-apps-challenge':
+            challenge = os.getenv('LOOP_OPENAI_DOMAIN_CHALLENGE', '')
+            if re.fullmatch(r'[A-Za-z0-9_-]{43}', challenge):
+                return self.respond(200, challenge.encode('ascii'), 'text/plain; charset=utf-8')
+            return self.respond(404, {'error': 'Domain challenge is not configured.'})
         if url.path == '/healthz':
             ready = time.monotonic() - WORKER_HEARTBEAT < 180
             return self.respond(200 if ready else 503, {'ok': ready})
@@ -339,7 +357,7 @@ class Hosted(app.Handler):
         if url.path == '/oauth/callback':
             return self.callback(params)
         if url.path == '/':
-            return self.respond(200, (app.ROOT / 'landing.html').read_bytes(), 'text/html; charset=utf-8')
+            return self.respond(200, landing_page(), 'text/html; charset=utf-8')
         if url.path in {'/privacy', '/terms'}:
             return self.respond(200, (app.ROOT / (url.path[1:] + '.html')).read_bytes(), 'text/html; charset=utf-8')
         if url.path == '/workspace':
@@ -367,8 +385,13 @@ class Hosted(app.Handler):
             return self.finish_apple()
         if self.path in {'/signup', '/login/email', '/verify-email'}:
             return self.email_action()
-        if self.path == '/logout' and self.headers.get('Origin') == app.ORIGIN:
-            return self.redirect('/', '__Host-loop-session', '', 0)
+        if self.path == '/logout':
+            origin = self.headers.get('Origin')
+            # A native form under no-referrer can send an opaque Origin.
+            same_origin_form = origin in (None, 'null') and self.headers.get('Sec-Fetch-Site') == 'same-origin'
+            if origin == app.ORIGIN or same_origin_form:
+                return self.redirect('/', '__Host-loop-session', '', 0)
+            return self.respond(403, {'error': 'Open ProsLoop directly before signing out.'})
         if self.path in {'/api/connect', '/api/google-client', '/webhooks/booking'}:
             return self.respond(404, {'error': 'Route unavailable in hosted mode.'})
         return self.private(super().do_POST)
