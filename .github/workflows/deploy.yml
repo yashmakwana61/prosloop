@@ -10,6 +10,8 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      artifact: ${{ steps.bundle.outputs.artifact-id }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +27,7 @@ jobs:
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: docker save "prosloop:$GITHUB_SHA" | gzip -1 > release.tar.gz
       - uses: actions/upload-artifact@v4
+        id: bundle
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: container
@@ -38,7 +41,10 @@ jobs:
     concurrency:
       group: production-vps
       cancel-in-progress: false
-    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,6 +61,8 @@ jobs:
           PORT: ${{ vars.VPS_PORT || '22' }}
           APP_DIR: ${{ vars.VPS_APP_DIR }}
           SERVICE: ${{ vars.VPS_SERVICE || 'prosloop' }}
+          TRANSFER: ${{ vars.VPS_TRANSFER }}
+          ARTIFACT: ${{ needs.build.outputs.artifact }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -67,5 +75,22 @@ jobs:
           printf '%s\n' "$KEY" > "$d/key"
           printf '%s\n' "$HOST_KEYS" > "$d/hosts"
           remote=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/hosts" -i "$d/key" -p "$PORT" "$USERNAME@$HOST")
-          "${remote[@]}" docker load < release.tar.gz
+          if [[ "$TRANSFER" == "artifact" ]]; then
+            # Only a short-lived signed artifact URL travels over SSH. The token stays on the runner.
+            python3 - <<'PY' | "${remote[@]}" prosloop-artifact
+          import hashlib, http.client, os, pathlib
+          env = os.environ
+          api = http.client.HTTPSConnection('api.github.com', timeout=30)
+          api.request('GET', '/repos/' + env['GITHUB_REPOSITORY'] + '/actions/artifacts/' + env['ARTIFACT'] + '/zip',
+                      headers={'Authorization':'Bearer ' + env['GH_TOKEN'], 'User-Agent':'prosloop-deploy'})
+          response = api.getresponse()
+          if response.status != 302:
+              raise SystemExit('GitHub artifact request failed: ' + str(response.status))
+          print(hashlib.sha256(pathlib.Path('release.tar.gz').read_bytes()).hexdigest())
+          print(response.getheader('Location'))
+          PY
+          else
+            "${remote[@]}" docker load < release.tar.gz
+          fi
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" == "$GITHUB_SHA" ]] || exit 0
           "${remote[@]}" "bash -s -- $APP_DIR $SERVICE prosloop:$GITHUB_SHA" < deploy/rollout.sh
