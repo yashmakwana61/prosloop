@@ -146,6 +146,12 @@ def change(state, path, data):
                                     data.get('draft'), data.get('followups'), data.get('delays'), data.get('html_bodies'),
                                     data.get('signature_enabled'))
         elif path == '/api/queue':
+            if 'reviewed_setup' in data:
+                campaign_setup.check_revision(state, data['reviewed_setup'])
+                reviewed_draft = data.get('reviewed_draft')
+                keys = ('subject', 'draft', 'followup', 'followups', 'followup_delays', 'html_bodies', 'signature_enabled')
+                if reviewed_draft != {key: prospect.get(key) for key in keys}:
+                    raise ValueError('The saved draft has changed. Reload and review it again.')
             p.queue(state, prospect, data, LIVE, time.time())
         elif path == '/api/verify' and not prospect['demo'] and prospect['status'] == 'Draft':
             billing.allowance(state,'verification')

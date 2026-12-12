@@ -64,7 +64,18 @@ with tempfile.TemporaryDirectory() as scratch:
         assert 'Test signature' in reviewed['prospects'][0]['messages'][0]
         assert not any(reviewed['errors'].values())
         token = reviewed['review_token']
-        state['prospects'][0]['draft'] = 'Edited after review'
+        lead = state['prospects'][0]
+        fields = ('subject', 'draft', 'followup', 'followups', 'followup_delays', 'html_bodies', 'signature_enabled')
+        individual_review = {
+            'id': lead['id'], 'reviewed_setup': campaign_setup.revision(state),
+            'reviewed_draft': {field: lead.get(field) for field in fields},
+        }
+        expect_error(lambda: app.change(state, '/api/queue', {
+            **individual_review, 'reviewed_setup': first['revision']
+        }), 'another session')
+        lead['draft'] = 'Edited after review'
+        expect_error(lambda: app.change(state, '/api/queue', individual_review), 'saved draft has changed')
+        assert lead['status'] == 'Draft' and not send.called
         expect_error(lambda: campaign_setup.authorize(state, {'review_token': token}, True), 'review it again')
         current = campaign_setup.review(state, True)
         expect_error(lambda: campaign_setup.authorize(state, current, False), 'unresolved blockers')

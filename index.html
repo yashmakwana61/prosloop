@@ -161,10 +161,6 @@
         <div class="panel pipeline-list">
           <div class="pipeline-list-header">
             <div class="table-heading"><h2>Prospects</h2><span id="pipeline-count" class="hint" aria-live="polite"></span></div>
-            <div class="pipeline-view" role="group" aria-label="Pipeline view">
-              <button type="button" data-view="list" aria-pressed="true"><span aria-hidden="true">☰</span> List</button>
-              <button type="button" data-view="kanban" aria-pressed="false"><span aria-hidden="true">▥</span> Kanban</button>
-            </div>
           </div>
           <div class="pipeline-filters" role="group" aria-label="Filter prospects">
             <button type="button" data-filter="all" aria-pressed="true">All</button>
@@ -188,7 +184,7 @@
           </div>
           <div class="actions pipeline-bulk" id="pipeline-bulk" hidden>
             <span id="bulk-count" aria-live="polite"></span>
-            <button type="button" id="bulk-select-visible" class="secondary">Select visible</button>
+            <button type="button" id="bulk-select-visible" class="secondary">Select page</button>
             <button type="button" id="bulk-clear" class="secondary">Clear selection</button>
             <label class="pipeline-select"><span class="pipeline-sr-only">Bulk action</span>
               <select id="bulk-action"><option value="">Choose an action</option><option>Review drafts</option><option>Meeting booked</option><option>Rejected</option><option>Opted out</option><option>Bounced</option></select>
@@ -196,6 +192,16 @@
             <button type="button" id="bulk-apply">Apply</button>
           </div>
           <div id="prospects"></div>
+          <nav class="pipeline-pagination" aria-label="Pipeline pagination" hidden>
+            <label>Rows per page
+              <select id="pipeline-page-size"><option>25</option><option>50</option><option>100</option></select>
+            </label>
+            <span id="pipeline-page-range" aria-live="polite"></span>
+            <div class="actions">
+              <button type="button" id="pipeline-page-prev" class="secondary" aria-label="Previous page">Previous</button>
+              <button type="button" id="pipeline-page-next" class="secondary" aria-label="Next page">Next</button>
+            </div>
+          </nav>
         </div>
       </div>
     </section>
@@ -205,7 +211,7 @@
         <button class="secondary" id="lead-prev" type="button" aria-label="Previous lead" title="Previous lead">‹</button>
         <button class="secondary" id="lead-next" type="button" aria-label="Next lead" title="Next lead">›</button>
       </div>
-      <header class="page-head"><h1 id="detail-title" tabindex="-1">Lead</h1></header>
+      <header class="page-head lead-page-heading"><div><h1 id="detail-title" tabindex="-1">Lead</h1><p id="detail-subtitle"></p></div></header>
       <div id="detail-content"></div>
     </section>
   </main>
