@@ -913,3 +913,11 @@ body.auth-entry {
 .signature-image-settings summary { cursor:pointer; font-weight:650; }
 .signature-image-settings label { margin-top:8px; }
 .signature-image-settings img, .email-preview-body img, .setup-message img { height:auto; max-width:100%; }
+
+/* Match the type used for outgoing HTML email in the read-only previews. */
+.lead-preview-dialog .email-preview-body,
+.setup-message {
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 16px;
+  line-height: 24px;
+}

@@ -1,4 +1,7 @@
+import base64
 import hashlib
+from email import policy
+from email.parser import BytesParser
 import hmac
 import http.client
 import json
@@ -18,6 +21,7 @@ import backup
 import hosted
 import pipeline as p
 import providers
+import mail_transport
 
 
 def draft(identifier, email):
@@ -29,6 +33,24 @@ def message():
     return dict(subject='Hello {{first_name}}', draft='Hello {{first_name}}', followups=['A follow-up'],
                 delays=[2], html_bodies=['<p><strong>Hello {{first_name}}</strong></p>', '<p>A follow-up</p>'])
 
+
+def assert_email_typography():
+    body = '<p>Hello</p><p>Example signature</p><img src="https://example.org/logo.png" width="160">'
+    args = ('sender@example.org', {'email':'recipient@example.org'}, 'Subject', 'Plain message', '<fixture@example.org>')
+    with patch.object(providers, 'gmail') as gmail, patch.object(mail_transport, 'send') as smtp:
+        providers.send('mock', *args, html_body=body)
+        encoded = gmail.call_args.args[2]['raw']
+        gmail_message = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(encoded))
+        providers.send({'fixture':True}, *args, html_body=body)
+        smtp_message = smtp.call_args.args[1]
+    for mail in (gmail_message,smtp_message):
+        html = mail.get_body(preferencelist=('html',)).get_content()
+        assert 'font-size:16px;line-height:24px;' in html
+        assert body in html.replace('\r', '').replace('\n', '')
+        assert mail.get_body(preferencelist=('plain',)).get_content().strip() == 'Plain message'
+
+
+assert_email_typography()
 
 with tempfile.TemporaryDirectory() as scratch:
     base = Path(scratch)
