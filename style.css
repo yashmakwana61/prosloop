@@ -919,5 +919,7 @@ body.auth-entry {
 .setup-message {
   font-family: Arial, Helvetica, sans-serif;
   font-size: 16px;
-  line-height: 24px;
+  line-height: 22px;
 }
+.lead-preview-dialog .email-preview-body p,
+.setup-message p { margin: 0 0 10px; }

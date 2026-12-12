@@ -35,7 +35,7 @@ def message():
 
 
 def assert_email_typography():
-    body = '<p>Hello</p><p>Example signature</p><img src="https://example.org/logo.png" width="160">'
+    body = '<p>Hello<br>Second line</p><p><br></p><p>&nbsp;</p><p>Example signature</p><img src="https://example.org/logo.png" width="160">'
     args = ('sender@example.org', {'email':'recipient@example.org'}, 'Subject', 'Plain message', '<fixture@example.org>')
     with patch.object(providers, 'gmail') as gmail, patch.object(mail_transport, 'send') as smtp:
         providers.send('mock', *args, html_body=body)
@@ -45,8 +45,11 @@ def assert_email_typography():
         smtp_message = smtp.call_args.args[1]
     for mail in (gmail_message,smtp_message):
         html = mail.get_body(preferencelist=('html',)).get_content()
-        assert 'font-size:16px;line-height:24px;' in html
-        assert body in html.replace('\r', '').replace('\n', '')
+        assert 'font-size:16px;line-height:22px;' in html
+        assert html.count('style="margin:0 0 10px;"') == 2
+        assert '<p><br></p>' not in html and '&nbsp;' not in html
+        assert 'Hello<br>Second line' in html and 'Example signature' in html
+        assert 'https://example.org/logo.png' in html
         assert mail.get_body(preferencelist=('plain',)).get_content().strip() == 'Plain message'
 
 
