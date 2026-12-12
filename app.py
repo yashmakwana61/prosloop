@@ -123,9 +123,10 @@ def change(state, path, data):
         key = data.get('id')
         if not isinstance(key, str) or key not in boxes or boxes[key].get('removed'):
             raise ValueError('Choose a mailbox in this workspace.')
-        name, signature = str(data.get('name', '')).strip(), str(data.get('signature', '')).strip()
-        if len(name) > 100 or '\r' in name or '\n' in name or len(signature) > 2000:
-            raise ValueError('Use a single-line sender name and a signature under 2,001 characters.')
+        name = str(data.get('name', '')).strip()
+        signature = p.signature_values(data.get('signature', ''))
+        if len(name) > 100 or '\r' in name or '\n' in name:
+            raise ValueError('Use a single-line sender name up to 100 characters.')
         markup = p.clean_email_bodies([data.get('signature_html', '')], 1)[0] if signature else ''
         boxes[key].update(name=name, signature=signature, signature_html=markup,
                           daily=bounded(data, 'daily', 1, 25), paused=data.get('paused') is True)

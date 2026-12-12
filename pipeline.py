@@ -100,6 +100,12 @@ def connect_mailbox(state, email, tokens):
     return box
 
 
+def signature_values(value):
+    if not isinstance(value, str) or len(value.strip()) > 2000:
+        raise ValueError('Use a text signature of up to 2,000 characters.')
+    return value.strip()
+
+
 def remove_mailbox(state, key):
     boxes = mailboxes(state)
     if not isinstance(key, str) or key not in boxes:

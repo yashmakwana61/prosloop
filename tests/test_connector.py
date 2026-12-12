@@ -47,13 +47,13 @@ with tempfile.TemporaryDirectory() as scratch:
     def rpc(name, args, token=''):
         return call('/mcp', {'jsonrpc':'2.0','id':1,'method':'tools/call','params':{'name':name,'arguments':args}}, token=token)
 
-    def login(name, workspace, redirect=None):
+    def login(name, workspace, redirect=None, scopes=connector.SCOPE):
         cookie='__Host-loop-session='+hosted.sign(workspace,int(time.time())+60)
         redirect=redirect or connector.CALLBACKS[name]
         verifier='a'*43
         challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
         query=dict(client_id=name,redirect_uri=redirect,code_challenge=challenge,code_challenge_method='S256',
-                   response_type='code',state='client-state',resource=connector.RESOURCE,scope=connector.SCOPE)
+                   response_type='code',state='client-state',resource=connector.RESOURCE,scope=scopes)
         approval_url = '/connectors/authorize?' + urlencode(query)
         status, page, approval_headers = call(approval_url, cookie=cookie)
         assert status == 200 and b'action="/connectors/authorize"' in page
@@ -71,7 +71,8 @@ with tempfile.TemporaryDirectory() as scratch:
         if redirect != connector.CALLBACKS[name]:
             assert call('/connectors/token',{**exchange,'redirect_uri':connector.CALLBACKS[name]},form=True)[0]==400
         status,result,_=call('/connectors/token',exchange,form=True)
-        assert status==200 and call('/connectors/token',exchange,form=True)[0]==400
+        assert status==200 and set(result['scope'].split())==set(scopes.split())
+        assert call('/connectors/token',exchange,form=True)[0]==400
         return cookie,result
 
     def body(response):
@@ -128,6 +129,49 @@ with tempfile.TemporaryDirectory() as scratch:
                  'snippet': 'guessed.address@northstar.test.org'}]
 
     # Use the real ChatGPT OAuth client grant and MCP transport against isolated fixture data.
+    # Explicit scoped grants for both clients, with draft-only compatibility.
+    settings_workspace = 'e'*64
+    settings_cookie, legacy = login('loop-chatgpt',settings_workspace)
+    context = pipeline.DATABASE.set(hosted.ROOT / (settings_workspace + '.sqlite3'))
+    try:
+        settings = pipeline.load()
+        box = pipeline.connect_mailbox(settings,'sender@example.org',{'refresh_token':'mock'})
+        box.update(signature='Old signature',signature_html='<p>Old signature</p>',daily=4)
+        pipeline.save(settings)
+    finally:
+        pipeline.DATABASE.reset(context)
+    legacy_token = legacy['access_token']
+    send_scope = 'update_email_signature'
+    profile_scope = 'update_company_profile'
+    campaign_scope = 'update_campaign_settings'
+    revision = body(rpc('get_campaign_setup',{},legacy_token))['revision']
+    signature_args = dict(revision=revision,mailbox_id='sender@example.org',signature='New signature')
+    code,_,headers = rpc(send_scope,signature_args,legacy_token)
+    assert code==403 and send_scope in headers['WWW-Authenticate']
+    assert call('/connectors/token',dict(client_id='loop-chatgpt',grant_type='refresh_token',
+                 refresh_token=legacy['refresh_token'],scope=send_scope),form=True)[0]==400
+    _, chat = login('loop-chatgpt',settings_workspace,scopes=' '.join([connector.SCOPE,send_scope,profile_scope]))
+    chat_token = chat['access_token']
+    assert rpc(campaign_scope,dict(revision=revision,changes={'daily':4}),chat_token)[0]==403
+    assert rpc(send_scope,dict(signature_args,mailbox_id='missing@example.org'),chat_token)[1]['result']['isError']
+    updated = body(rpc(send_scope,signature_args,chat_token))
+    assert updated['signature']=='New signature'
+    assert rpc(send_scope,signature_args,chat_token)[1]['result']['isError']
+    box=call('/api/state',cookie=settings_cookie)[1]['mailboxes'][0]
+    assert box['signature_html']=='' and box['daily']==4
+    updated=body(rpc(profile_scope,dict(revision=updated['revision'],changes={'company':'Scoped company'}),chat_token))
+    assert updated['profile']['company']=='Scoped company'
+    _, claude_settings=login('loop-claude',settings_workspace,scopes=' '.join([connector.SCOPE,campaign_scope]))
+    status,refreshed,_=call('/connectors/token',dict(client_id='loop-claude',grant_type='refresh_token',
+                 refresh_token=claude_settings['refresh_token']),form=True)
+    assert status==200 and campaign_scope in refreshed['scope'].split()
+    props = dict(revision=updated['revision'],changes={'daily':4,'roles':'Founders'})
+    result=body(rpc(campaign_scope,props,refreshed['access_token']))
+    assert result['campaign']['daily']==4 and result['campaign']['cap']==2
+    assert call('/api/state',cookie=settings_cookie)[1]['daily_send_attempts']==0
+    assert call('/api/state',cookie=other_cookie)[1]['profile']=={}
+    assert set(connector.SCOPES)==set(call(connector.RESOURCE_META)[1]['scopes_supported'])
+
     engine_workspace = 'd'*64
     engine_cookie, engine_auth = login('loop-chatgpt', engine_workspace)
     engine_token = engine_auth['access_token']

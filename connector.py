@@ -20,6 +20,24 @@ import pipeline
 import providers
 
 SCOPE = 'loop:drafts'
+UPDATE_SCOPES = {
+    'update_company_profile': 'Edit company profile fields',
+    'update_campaign_settings': 'Edit campaign targeting and sending limits',
+    'update_email_signature': 'Replace the selected mailbox signature',
+}
+SCOPES = (SCOPE, *UPDATE_SCOPES)
+
+
+def normalize_scopes(selection):
+    requested = set(selection.split())
+    if not requested or requested - set(SCOPES):
+        raise ValueError('Unknown OAuth scope.')
+    return ' '.join(scope for scope in SCOPES if scope in requested)
+
+
+def scope_for(tool):
+    return tool if tool in UPDATE_SCOPES else SCOPE
+
 RESOURCE = app.ORIGIN + '/mcp'
 AUTH_META = '/.well-known/oauth-authorization-server'
 RESOURCE_META = '/.well-known/oauth-protected-resource/mcp'
@@ -99,6 +117,13 @@ TOOLS = [(key, text, schema(count={'type':'integer','minimum':1,'maximum':10}) i
          'profile': {'type': 'object', 'properties': PROFILE_FIELDS, 'additionalProperties': False},
          'campaign': {'type': 'object', 'properties': CAMPAIGN_FIELDS, 'additionalProperties': False}, 'sender': STRING,
          'prospects': {'type': 'array', 'items': STRING}}, 'additionalProperties': False})),
+
+    ('update_company_profile', 'Confirm the exact edits with the user. Read the latest revision from get_campaign_setup. Update only the supplied company profile fields in this workspace. This replaces the saved values for those fields.',
+     schema(revision=STRING, changes={'type':'object','properties':PROFILE_FIELDS,'additionalProperties':False,'minProperties':1})),
+    ('update_campaign_settings', 'Confirm the exact edits with the user. Read the latest revision from get_campaign_setup. Update only supplied settings for the current campaign. This overwrites saved settings and may affect already-approved scheduling. It cannot authorize a sequence.',
+     schema(revision=STRING, changes={'type':'object','properties':CAMPAIGN_FIELDS,'additionalProperties':False,'minProperties':1})),
+    ('update_email_signature', 'Confirm the exact replacement with the user. Read the revision and mailbox ID from get_campaign_setup. Replace that mailbox signature with plain text. An empty signature clears it. Does not edit the mailbox name, sender selection, or sending limits.',
+     schema(revision=STRING, mailbox_id=STRING, signature={'type':'string','maxLength':2000})),
 
     ('find_prospects', 'Find and save verified B2B prospects using this workspace’s campaign criteria. New work emails use shared lead credits and paid checks use verification credits.', schema(count={'type':'integer','minimum':1,'maximum':20})),
     ('import_prospects', 'Save prospects you researched independently. Use only work emails explicitly published at email_source. No Hunter credits are used. Imports are drafts pending deliverability verification and cannot send email.',
@@ -209,6 +234,25 @@ def dispatch(name, args):
             return {'maximum':min(count,state['campaign']['count'],view['remaining']['research']),
                     'available':view['remaining']['research'], 'unit':'new published email revealed'}
         return view
+    if name in UPDATE_SCOPES:
+        campaign_setup.check_revision(state, args.get('revision'))
+        if name == 'update_email_signature':
+            mailbox_id = args.get('mailbox_id')
+            box = pipeline.mailboxes(state).get(mailbox_id) if isinstance(mailbox_id, str) else None
+            if not box or box.get('removed') or not box.get('tokens'):
+                raise ValueError('Choose a connected mailbox ID from this workspace.')
+            signature = pipeline.signature_values(args.get('signature'))
+            box.update(signature=signature, signature_html='')
+            result = {'mailbox_id':mailbox_id, 'signature':signature}
+        else:
+            changes = args.get('changes')
+            if not isinstance(changes, dict) or not changes:
+                raise ValueError('Provide at least one explicit field to update.')
+            key = 'profile' if name == 'update_company_profile' else 'campaign'
+            campaign_setup.save(state, {'revision':args['revision'], 'changes':{key:changes}})
+            result = {key:state[key]}
+        pipeline.save(state)
+        return {**result, 'revision':campaign_setup.revision(state)}
     if name in {'get_campaign_setup', 'save_campaign_setup'}:
         if name == 'save_campaign_setup':
             campaign_setup.save(state, args)
@@ -272,13 +316,13 @@ class Connector:
     def get(self, path, query):
         if path in {RESOURCE_META, '/.well-known/oauth-protected-resource'}:
             self.respond(200, {'resource':RESOURCE,'authorization_servers':[app.ORIGIN],
-                               'scopes_supported':[SCOPE],'bearer_methods_supported':['header']})
+                               'scopes_supported':list(SCOPES),'bearer_methods_supported':['header']})
         elif path == AUTH_META:
             self.respond(200, {'issuer':app.ORIGIN,'authorization_endpoint':app.ORIGIN+'/connectors/authorize',
                                'token_endpoint':app.ORIGIN+'/connectors/token','registration_endpoint':app.ORIGIN+'/connectors/register',
                                'response_types_supported':['code'],'grant_types_supported':['authorization_code','refresh_token'],
                                'token_endpoint_auth_methods_supported':['none'],'code_challenge_methods_supported':['S256'],
-                               'scopes_supported':[SCOPE],'authorization_response_iss_parameter_supported':True})
+                               'scopes_supported':list(SCOPES),'authorization_response_iss_parameter_supported':True})
         elif path == '/mcp':
             self.respond(405, extra={'Allow':'POST'})
         elif path == '/connectors/authorize':
@@ -311,8 +355,12 @@ class Connector:
     def approval(self, query, submit=False):
         workspace = self.workspace()
         client, redirect, challenge = (query.get(key,'') for key in ('client_id','redirect_uri','code_challenge'))
+        try:
+            scopes = normalize_scopes(query.get('scope', SCOPE))
+        except ValueError:
+            return self.respond(400, {'error':'invalid_scope'})
         if (not valid_callback(client, redirect) or query.get('response_type') != 'code'
-                or query.get('resource',RESOURCE) != RESOURCE or query.get('scope',SCOPE) != SCOPE
+                or query.get('resource',RESOURCE) != RESOURCE
                 or query.get('code_challenge_method') != 'S256' or not isinstance(challenge,str)
                 or not TOKEN_STRUCTURE.fullmatch(challenge) or len(query.get('state','')) > 1024):
             return self.respond(400, {'error':'invalid_oauth_request'})
@@ -327,16 +375,20 @@ class Connector:
             with db(self.root) as conn:
                 conn.execute('DELETE FROM grants WHERE expires < ?', (int(time.time()),))
                 conn.execute('INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?)',
-                             (digest(code),'code',workspace,client,digest(challenge + '\n' + redirect),int(time.time())+180))
+                             (digest(code),'code',workspace,client,digest(challenge + '\n' + redirect) + ':' + scopes,int(time.time())+180))
             target = redirect + '?' + urlencode({'code':code,'iss':app.ORIGIN,'state':query.get('state','')})
             return self.respond(303, extra={'Location':target})
         fields = {k:query.get(k,'') for k in ('client_id','redirect_uri','code_challenge','code_challenge_method','response_type','state')}
-        fields.update(resource=RESOURCE, scope=SCOPE, csrf=app.CSRF)
+        fields.update(resource=RESOURCE, scope=scopes, csrf=app.CSRF)
         hidden = ''.join(f'<input type="hidden" name="{k}" value="{html.escape(v,quote=True)}">' for k,v in fields.items())
         service = 'Claude' if client == 'loop-claude' else 'ChatGPT'
+        permissions = [UPDATE_SCOPES[scope] for scope in scopes.split() if scope in UPDATE_SCOPES]
+        if SCOPE in scopes.split():
+            permissions.insert(0, 'Research prospects, edit campaign setup, and save sequence drafts')
+        permission_list = ''.join(f'<li>{html.escape(item)}</li>' for item in permissions)
         page = ('<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">'
                 '<title>Connect ProsLoop</title><link rel="icon" type="image/png" href="/favicon.png"><link rel=stylesheet href=/style.css><body class=auth><main><a class="brand" href="/"><img class="brand-logo" src="/brand/prosloop-light.png" alt="ProsLoop"></a>'
-                f'<h1>Connect {service} to ProsLoop</h1><p>This allows prospect research and saving sequence drafts in your workspace.</p>'
+                f'<h1>Connect {service} to ProsLoop</h1><p>This connection can perform the following actions in your workspace.</p><ul>{permission_list}</ul>'
                 f'<form method="post" action="/connectors/authorize">{hidden}<button>Allow access</button></form></main></body>')
         # Preserve the browser's Origin on the same-origin form POST only.
         headers = {'Referrer-Policy': 'same-origin'}
@@ -364,20 +416,30 @@ class Connector:
                                (digest(value),kind,client,now)).fetchone()
             if not row:
                 return self.respond(400, {'error':'invalid_grant'})
+            proof, _, granted = row[1].partition(':') if kind == 'code' else ('', '', row[1])
+            scopes = granted or SCOPE
+            if 'scope' in data:
+                try:
+                    requested = normalize_scopes(data['scope'])
+                except ValueError:
+                    return self.respond(400, {'error':'invalid_scope'})
+                if not set(requested.split()).issubset(scopes.split()):
+                    return self.respond(400, {'error':'invalid_scope'})
+                scopes = requested
             if kind == 'code':
                 verifier = data.get('code_verifier','')
                 redirect = data.get('redirect_uri', '')
                 if not PKCE.fullmatch(verifier) or not valid_callback(client, redirect):
                     return self.respond(400, {'error':'invalid_grant'})
-                proof = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
-                if not hmac.compare_digest(digest(proof + '\n' + redirect), row[1]):
+                challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
+                if not hmac.compare_digest(digest(challenge + '\n' + redirect), proof):
                     return self.respond(400, {'error':'invalid_grant'})
             access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
             conn.execute('DELETE FROM grants WHERE token=?',(digest(value),))
             conn.executemany('INSERT INTO grants VALUES (?, ?, ?, ?, ?, ?)', [
-                (digest(access),'access',row[0],client,'',now+3600),
-                (digest(refresh),'refresh',row[0],client,'',now+2592000)])
-        self.respond(200, {'access_token':access,'token_type':'Bearer','expires_in':3600,'refresh_token':refresh,'scope':SCOPE})
+                (digest(access),'access',row[0],client,scopes,now+3600),
+                (digest(refresh),'refresh',row[0],client,scopes,now+2592000)])
+        self.respond(200, {'access_token':access,'token_type':'Bearer','expires_in':3600,'refresh_token':refresh,'scope':scopes})
 
     def disconnect(self):
         workspace = self.workspace()
@@ -410,8 +472,9 @@ class Connector:
         elif method == 'tools/list':
             result = {'tools':[{'name':name,'description':description,'inputSchema':spec,
                                 'annotations':{'readOnlyHint':name in BILLING_TOOLS or name in {'list_prospects','get_sequence_context','get_campaign_criteria','get_campaign_setup'},
-                                               'destructiveHint':name=='save_campaign_setup','openWorldHint':name == 'find_prospects' or name in {tool for tool, _, _ in LEADENGINE_TOOLS}},
-                                '_meta':{'securitySchemes':[{'type':'oauth2','scopes':[SCOPE]}]}}
+                                               'destructiveHint':name=='save_campaign_setup' or name in UPDATE_SCOPES,'openWorldHint':name == 'find_prospects' or name in {tool for tool, _, _ in LEADENGINE_TOOLS}},
+                                'securitySchemes':[{'type':'oauth2','scopes':[scope_for(name)]}],
+                                '_meta':{'securitySchemes':[{'type':'oauth2','scopes':[scope_for(name)]}]}}
                                for name,description,spec in available_tools()]}
         elif method == 'tools/call':
             result = self.call_tool(incoming.get('params') or {})
@@ -421,19 +484,25 @@ class Connector:
         frame.update({'error':error} if error else {'result':result})
         authenticate = (result or {}).get('_meta', {}).get('mcp/www_authenticate', [])
         if authenticate:
-            return self.respond(401, frame, extra={'WWW-Authenticate':authenticate[0]})
+            status = 403 if 'error="insufficient_scope"' in authenticate[0] else 401
+            return self.respond(status, frame, extra={'WWW-Authenticate':authenticate[0]})
         self.respond(200, frame)
 
     def call_tool(self, params):
         token = self.handler.headers.get('Authorization','').removeprefix('Bearer ')
+        required = scope_for(params.get('name') if isinstance(params.get('name'), str) else '')
         row = None
         if TOKEN_STRUCTURE.fullmatch(token):
             with db(self.root) as conn:
-                row = conn.execute('SELECT workspace FROM grants WHERE token=? AND kind=? AND expires>?',
+                row = conn.execute('SELECT workspace, proof FROM grants WHERE token=? AND kind=? AND expires>?',
                                    (digest(token),'access',int(time.time()))).fetchone()
         if not row:
-            signal = f'Bearer resource_metadata="{app.ORIGIN + RESOURCE_META}", error="invalid_token", scope="{SCOPE}"'
+            signal = f'Bearer resource_metadata="{app.ORIGIN + RESOURCE_META}", error="invalid_token", scope="{required}"'
             return {'isError':True,'content':[{'type':'text','text':'Connect your ProsLoop account to continue.'}],
+                    '_meta':{'mcp/www_authenticate':[signal]}}
+        if required not in (row[1] or SCOPE).split():
+            signal = f'Bearer resource_metadata="{app.ORIGIN + RESOURCE_META}", error="insufficient_scope", scope="{required}"'
+            return {'isError':True,'content':[{'type':'text','text':'Reconnect ProsLoop with permission for this update.'}],
                     '_meta':{'mcp/www_authenticate':[signal]}}
         context = pipeline.DATABASE.set(self.root / (row[0]+'.sqlite3'))
         try:
