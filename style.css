@@ -908,3 +908,8 @@ body.auth-entry {
 .pipeline-pagination label { display:flex; align-items:center; gap:6px; margin:0; }
 .pipeline-pagination select { width:auto; }
 .pipeline-pagination .actions { margin:0; }
+
+.signature-image-settings { margin-block:10px; }
+.signature-image-settings summary { cursor:pointer; font-weight:650; }
+.signature-image-settings label { margin-top:8px; }
+.signature-image-settings img, .email-preview-body img, .setup-message img { height:auto; max-width:100%; }

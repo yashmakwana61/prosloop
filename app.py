@@ -50,7 +50,7 @@ def public(state, *, include_setup=True):
                  for row in state['prospects'] if row['status'] in p.READY}
     return {**{key: state[key] for key in ('profile', 'campaign', 'prospects', 'sender', 'notice')},
             'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
-                           'kind':box.get('kind','Gmail'), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
+                           'signature_image':box.get('signature_image',{}), 'kind':box.get('kind','Gmail'), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
                            'last_sync': box.get('last_sync'), 'sync_issue':box.get('sync_issue') or ('delayed' if box.get('error') else '')}
                           for key, box in boxes.items() if not box.get('removed')],
             **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
@@ -128,7 +128,8 @@ def change(state, path, data):
         if len(name) > 100 or '\r' in name or '\n' in name:
             raise ValueError('Use a single-line sender name up to 100 characters.')
         markup = p.clean_email_bodies([data.get('signature_html', '')], 1)[0] if signature else ''
-        boxes[key].update(name=name, signature=signature, signature_html=markup,
+        image = p.signature_image_values(data['signature_image']) if 'signature_image' in data else boxes[key].get('signature_image', {})
+        boxes[key].update(name=name, signature=signature, signature_html=markup, signature_image=image,
                           daily=bounded(data, 'daily', 1, 25), paused=data.get('paused') is True)
     elif path == '/api/sending':
         mode, accounts = data.get('mode'), data.get('accounts')
@@ -228,7 +229,7 @@ class Handler(BaseHTTPRequestHandler):
         if 'Referrer-Policy' not in (extra or {}):
             self.send_header('Referrer-Policy', 'no-referrer')
         if 'Content-Security-Policy' not in (extra or {}):
-            self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com https://claude.ai")
+            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com https://claude.ai")
         if location:
             self.send_header('Location', location)
         for key, value in (extra or {}).items():

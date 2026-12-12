@@ -59,7 +59,7 @@ def stamp(value):
 
 def revision(state):
     return stamp([state['profile'], state['campaign'], pipeline.sending_settings(state),
-                  state.get('setup', {}),state.get('onboarding',{}),state.get('campaign_id','main'),[(k,b.get('name'),b.get('signature'),b.get('signature_html'),b.get('removed'))
+                  state.get('setup', {}),state.get('onboarding',{}),state.get('campaign_id','main'),[(k,b.get('name'),b.get('signature'),b.get('signature_html'),b.get('signature_image'),b.get('removed'))
                                for k,b in state.get('mailboxes',{}).items()]])
 
 
@@ -152,7 +152,7 @@ def review(state, live):
             pipeline.queue(state, sample, payload, False, 0, sender_override=key)
             messages = [sample['draft'], *sample['followups']]
             subject = sample['subject']
-            formatted = pipeline.clean_email_bodies(sample['html_bodies'], len(messages))
+            formatted = pipeline.clean_email_bodies(sample['html_bodies'], len(messages), allow_signature_images=True)
             rendered_markup.append(sample['html_bodies'])
         except (ValueError, TypeError, KeyError) as error:
             errors['prospects'].append(f'{row["name"]}: {error}')

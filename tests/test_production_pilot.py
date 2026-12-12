@@ -66,13 +66,29 @@ with tempfile.TemporaryDirectory() as scratch:
         first = p.connect_mailbox(state, 'first@example.invalid', {'access_token':'mail-one','expires':now+7200})
         second = p.connect_mailbox(state, 'second@example.invalid', {'access_token':'mail-two','expires':now+7200})
         first.update(name='Pilot Sender', signature='Pilot Team', signature_html='<p><em>Pilot Team</em></p>', daily=1)
+        first['signature_image'] = p.signature_image_values({'url':'https://example.org/logo.png','alt':'Pilot & Team'})
+        for url in ('http://example.org/logo.png','data:image/png;base64,eA==','https://user@example.org/logo.png',
+                    'https://127.0.0.1/logo.png','https://example.org/x"onerror="x'):
+            try:
+                p.signature_image_values({'url':url})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('Unsafe signature image URL accepted')
         second.update(daily=1)
         state['sending'] = {'mode':'rotate', 'accounts':[first['email'], second['email']]}
         lead = draft('lead-one', 'lead@example.invalid')
         booking_lead = draft('lead-two', 'book@example.invalid')
         state['prospects'] = [lead, booking_lead]
         p.save(state)
-
+        message_with_image = dict(message(),html_bodies=None,signature_enabled=[True,False])
+        sample = dict(lead,demo=True)
+        p.queue(state,sample,message_with_image,False,now,sender_override=first['email'])
+        assert 'https://example.org/logo.png' in sample['html_bodies'][0]
+        assert 'alt="Pilot &amp; Team"' in sample['html_bodies'][0]
+        assert '<img' not in sample['html_bodies'][1] and '<img' not in sample['draft']
+        cleaned = p.clean_email_bodies(sample['html_bodies'],2,allow_signature_images=True)
+        assert '<img' in cleaned[0] and '<img' not in p.clean_email_bodies(sample['html_bodies'],2)[0]
         with patch.object(providers, 'send') as unexpected_send:
             pending = p.load()
             row = pending['prospects'][0]

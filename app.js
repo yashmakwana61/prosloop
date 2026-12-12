@@ -284,6 +284,25 @@ function renderMailboxCards(boxes) {
     signature.root.setAttribute('aria-label', 'Email signature for ' + box.email);
     if (box.signature_html) signature.setContents(signature.clipboard.convert({html:box.signature_html}), 'silent');
     else signature.setText(box.signature, 'silent');
+    const imageUrl = el('input');
+    imageUrl.type = 'url';
+    imageUrl.maxLength = 2048;
+    imageUrl.placeholder = 'https://your-domain.com/logo.png';
+    imageUrl.value = box.signature_image?.url || '';
+    const imageAlt = el('input');
+    imageAlt.maxLength = 160;
+    imageAlt.value = box.signature_image?.alt || '';
+    const imageFields = el('details', undefined, 'signature-image-settings');
+    imageFields.append(el('summary', 'Signature image'));
+    imageFields.open = Boolean(imageUrl.value);
+    for (const [title, input] of [['Public HTTPS image URL',imageUrl],['Image description',imageAlt]]) {
+      const label = el('label',title);
+      label.append(input);
+      imageFields.append(label);
+    }
+    imageFields.append(el('p','Use a direct image link. Clear the URL to remove the image.','hint'));
+    if (imageUrl.value) imageFields.append(signatureImage(box.signature_image));
+    form.append(imageFields);
     const buttons = el('div', undefined, 'actions');
     buttons.append(el('button', 'Save mailbox'));
     if (box.kind !== 'Gmail') {
@@ -308,7 +327,8 @@ function renderMailboxCards(boxes) {
     form.onsubmit = event => {
       event.preventDefault();
       action('mailbox', {id:box.id, name:display.value, daily:limit.value, paused:paused.checked,
-        signature:signature.getText().slice(0,-1), signature_html:signature.getSemanticHTML()}, 'Mailbox saved.');
+        signature:signature.getText().slice(0,-1), signature_html:signature.getSemanticHTML(),
+        signature_image:{url:imageUrl.value.trim(),alt:imageAlt.value.trim()}}, 'Mailbox saved.');
     };
     card.open = open.includes(box.id);
   }
@@ -962,6 +982,13 @@ function sequenceEditor(p, editable, form) {
         return fields[field];
       });
       previewSubject.textContent = resolve(subject);
+      if (!editable && step.html) {
+        const template = document.createElement('template');
+        template.innerHTML = step.html;
+        previewText.replaceChildren(template.content);
+        warnings.textContent = '';
+        return;
+      }
       previewText.replaceChildren(...Array.from(quill.root.childNodes, node => node.cloneNode(true)));
       const walker = document.createTreeWalker(previewText, NodeFilter.SHOW_TEXT);
       const nodes = [];
@@ -976,10 +1003,16 @@ function sequenceEditor(p, editable, form) {
             node.parentElement.childNodes.length === 1) {
           node.parentElement.replaceWith(...(step.signature ? signatureContent(mailbox) : []));
         } else {
-          node.replaceWith(...tokens.map((part, index) => index % 2 ? step.signature ? mailbox?.signature || '' : '' : part));
+          node.replaceWith(...tokens.flatMap((part, index) => {
+            if (!(index % 2)) return [part];
+            if (!step.signature) return [];
+            const inline = [mailbox?.signature || ''];
+            if (mailbox?.signature_image?.url) inline.push(el('br'),signatureImage(mailbox.signature_image));
+            return inline;
+          }));
         }
       }
-      if (editable && step.signature && !placed && mailbox?.signature) {
+      if (editable && step.signature && !placed && (mailbox?.signature || mailbox?.signature_image?.url)) {
         previewText.append(el('br'), ...signatureContent(mailbox));
       }
       const cautions = missing.size ? ['Missing personalization: ' + [...missing].join(', ') + '.'] : [];
@@ -1012,11 +1045,22 @@ function senderLabel(prospect, mailbox) {
   return email ? name ? `${name} <${email}>` : email : prospect.demo ? 'Sample sender' : 'No sender available';
 }
 
+function signatureImage(image) {
+  const node = el('img');
+  node.referrerPolicy = 'no-referrer';
+  node.alt = image.alt || '';
+  node.width = 160;
+  node.src = image.url;
+  return node;
+}
+
 function signatureContent(mailbox) {
-  if (!mailbox?.signature) return [];
+  if (!mailbox) return [];
   const template = document.createElement('template');
-  template.innerHTML = mailbox.signature_html || plainEmailMarkup(mailbox.signature);
-  return Array.from(template.content.childNodes);
+  if (mailbox.signature) template.innerHTML = mailbox.signature_html || plainEmailMarkup(mailbox.signature);
+  const content = Array.from(template.content.childNodes);
+  if (mailbox.signature_image?.url) content.push(signatureImage(mailbox.signature_image));
+  return content;
 }
 
 function plainEmailMarkup(message) {
