@@ -986,6 +986,7 @@ function sequenceEditor(p, editable, form) {
         const template = document.createElement('template');
         template.innerHTML = step.html;
         previewText.replaceChildren(template.content);
+        compactEmailPreview(previewText);
         warnings.textContent = '';
         return;
       }
@@ -1020,6 +1021,7 @@ function sequenceEditor(p, editable, form) {
       if (editable && step.signature && !placed && firstLine && step.body.split('\n').some(line => line.trim() === firstLine)) {
         cautions.push('This draft may already contain the mailbox signature.');
       }
+      compactEmailPreview(previewText);
       warnings.textContent = cautions.join(' ');
     }
     updatePreview();
@@ -1043,6 +1045,14 @@ function senderLabel(prospect, mailbox) {
   const email = prospect.approved_sender || mailbox?.email;
   const name = prospect.approved_sender ? prospect.approved_name : mailbox?.name;
   return email ? name ? `${name} <${email}>` : email : prospect.demo ? 'Sample sender' : 'No sender available';
+}
+
+function compactEmailPreview(node) {
+  for (const paragraph of node.querySelectorAll('p')) {
+    if (!paragraph.textContent.trim() && [...paragraph.children].every(child => child.tagName === 'BR')) {
+      paragraph.remove();
+    }
+  }
 }
 
 function signatureImage(image) {
@@ -1492,6 +1502,7 @@ function renderSetup() {
           template.innerHTML = formatted;
           template.content.querySelectorAll('a').forEach(link => link.removeAttribute('href'));
           body.append(template.content);
+          compactEmailPreview(body);
         }
         details.append(el('h4', heading), body);
       });

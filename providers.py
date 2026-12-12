@@ -156,9 +156,12 @@ def send(token, sender, prospect, subject, body, message_id, *, html_body=None, 
         mail['References'] = ' '.join(dict.fromkeys([prospect['first_message'], prospect['last_message']]))
     mail.set_content(body)
     if html_body:
-        # Email clients supply their own defaults unless the message sets inline typography.
+        # The editor uses empty paragraphs for blank lines. The paragraph
+        # margin already supplies spacing, so avoid sending both.
+        compact = re.sub(r'<p>(?:\s|&nbsp;|<br\s*/?>)*</p>', '', html_body, flags=re.I)
+        compact = re.sub(r'<p>', '<p style="margin:0 0 10px;">', compact, flags=re.I)
         styled = ('<div style="font-family:Arial,Helvetica,sans-serif;'
-                  'font-size:16px;line-height:24px;">' + html_body + '</div>')
+                  'font-size:16px;line-height:22px;">' + compact + '</div>')
         mail.add_alternative(styled, subtype='html')
     if isinstance(token,dict):
         from mail_transport import send as smtp_send
