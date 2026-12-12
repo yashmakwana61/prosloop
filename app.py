@@ -52,7 +52,7 @@ def public(state, *, include_setup=True):
             'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
                            'kind':box.get('kind','Gmail'), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
                            'last_sync': box.get('last_sync'), 'sync_issue':box.get('sync_issue') or ('delayed' if box.get('error') else '')}
-                          for key, box in boxes.items()],
+                          for key, box in boxes.items() if not box.get('removed')],
             **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
             'sending': p.sending_settings(state), 'next_sender': p.selected_mailbox(state),
             'scheduler_at': state.get('scheduler_at'),
@@ -116,10 +116,12 @@ def change(state, path, data):
         p.add(state, p.demo_prospects(state['campaign'], state['profile']))
     elif path == '/api/tick':
         p.tick(state, LIVE)
+    elif path == '/api/mailbox/remove':
+        p.remove_mailbox(state, data.get('id'))
     elif path == '/api/mailbox':
         boxes = p.mailboxes(state)
         key = data.get('id')
-        if not isinstance(key, str) or key not in boxes:
+        if not isinstance(key, str) or key not in boxes or boxes[key].get('removed'):
             raise ValueError('Choose a mailbox in this workspace.')
         name, signature = str(data.get('name', '')).strip(), str(data.get('signature', '')).strip()
         if len(name) > 100 or '\r' in name or '\n' in name or len(signature) > 2000:
@@ -131,7 +133,7 @@ def change(state, path, data):
         mode, accounts = data.get('mode'), data.get('accounts')
         boxes = p.mailboxes(state)
         if mode not in ('single', 'rotate') or not isinstance(accounts, list) or any(
-                not isinstance(key, str) or key not in boxes for key in accounts):
+                not isinstance(key, str) or key not in boxes or boxes[key].get('removed') for key in accounts):
             raise ValueError('Choose mailboxes from this workspace.')
         accounts = list(dict.fromkeys(accounts))
         if (mode == 'single' and len(accounts) != 1) or (mode == 'rotate' and len(accounts) < 2):

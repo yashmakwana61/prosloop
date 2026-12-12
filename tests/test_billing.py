@@ -86,6 +86,17 @@ with tempfile.TemporaryDirectory() as folder:
         action=lambda:payments.action(state,'/api/billing/checkout',dict(tier='Founder',cycle='monthly',amount=1))
         assert action()==action() and provider.call_count==2
         assert billing.plan_name(state)=='Free'
+        with patch.dict(os.environ, {'LOOP_OWNER_WORKSPACE':path.stem}):
+            owner_access = billing.summary(state)
+            assert owner_access['name']=='Growth' and owner_access['status']=='complimentary'
+            assert owner_access['limits']['mailboxes']==10 and owner_access['remaining']['emails'] is None
+            denied(lambda:payments.action(state,'/api/billing/checkout',dict(pack=250)))
+            assert provider.call_count==2
+            other=pipeline.DATABASE.set(root/('4'*64+'.sqlite3'))
+            try:
+                assert billing.plan_name(state)=='Free'
+            finally:
+                pipeline.DATABASE.reset(other)
         notes=provider.call_args.args[1]['notes']
         assert payments.options(state)['pending_checkouts'][0]['id']=='sub_1'
         provider.side_effect=[dict(status='active',paid_count=1)]

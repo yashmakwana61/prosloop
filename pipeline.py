@@ -93,14 +93,31 @@ def connect_mailbox(state, email, tokens):
         raise ValueError('Reconnect this account using the original provider.')
     box.update(tokens=tokens, error=False)
     box.pop('sync_issue', None)
+    box.pop('removed', None)
     state['sender'] = state.get('sender') or email
     if key == state['sender'].lower():
         state['tokens'] = tokens
     return box
 
 
+def remove_mailbox(state, key):
+    boxes = mailboxes(state)
+    if not isinstance(key, str) or key not in boxes:
+        raise ValueError('Choose a mailbox in this workspace.')
+    box = boxes[key]
+    if box.get('removed'):
+        return
+    # Keep the sender assignment on existing sequences. Reconnecting the
+    # original mailbox still requires explicitly resuming its sending.
+    box.update(tokens={}, paused=True, removed=True, error=False)
+    box.pop('sync_issue', None)
+    if state.get('sender', '').lower() == key:
+        state.update(sender='', tokens={})
+
+
 def sending_settings(state):
-    return state.get('sending', {'mode': 'single', 'accounts': list(mailboxes(state))[:1]})
+    accounts = [key for key, box in mailboxes(state).items() if not box.get('removed')]
+    return state.get('sending', {'mode': 'single', 'accounts': accounts[:1]})
 
 
 def selected_mailbox(state):

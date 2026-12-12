@@ -298,6 +298,12 @@ function renderMailboxCards(boxes) {
       reconnect.onclick = () => action('connect', {mailbox:box.id});
       buttons.append(reconnect);
     }
+    const remove = control('Remove mailbox', async () => {
+      if (busy || !window.confirm('Remove ' + box.email + ' from ProsLoop? It will stop sending and checking replies for this mailbox. Past activity is kept.')) return;
+      await action('mailbox/remove', {id:box.id}, 'Mailbox removed. Sequences assigned to it are on hold.');
+    });
+    remove.classList.add('mailbox-remove');
+    buttons.append(remove);
     form.append(buttons);
     form.onsubmit = event => {
       event.preventDefault();
