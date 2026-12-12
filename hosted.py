@@ -188,9 +188,6 @@ class Hosted(app.Handler):
                 context = pipeline.DATABASE.set(ROOT / (workspace + '.sqlite3'))
                 try:
                     local = pipeline.load()
-                    owner_email = os.getenv('LOOP_OWNER_GOOGLE_EMAIL', '').strip().lower()
-                    if not connect and owner_email and identity.get('email', '').lower() == owner_email:
-                        local['complimentary_growth'] = True
                     if gmail_granted:
                         pipeline.connect_mailbox(local, sender, dict(token, expires=time.time() + token['expires_in']))
                         local['notice'] = 'Gmail connected.'

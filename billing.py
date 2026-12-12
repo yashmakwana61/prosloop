@@ -46,8 +46,13 @@ def ledger():
         yield db
 
 
+def complimentary_growth():
+    owner = os.getenv('LOOP_OWNER_WORKSPACE', '').strip()
+    return bool(re.fullmatch('[a-f0-9]{64}', owner) and Path(pipeline.database_path()).stem == owner)
+
+
 def plan_name(state):
-    if state.get('complimentary_growth') is True:
+    if complimentary_growth():
         return 'Growth'
     sub = state.get('subscription', {})
     if sub.get('mode') and sub['mode']!=os.getenv('RAZORPAY_MODE','test'):
@@ -65,7 +70,7 @@ def balance(state, db, history=False):
     anchor = db.execute('SELECT anchor FROM meter').fetchone()[0]
     name = plan_name(state)
     free = name == 'Free'
-    complimentary = state.get('complimentary_growth') is True
+    complimentary = complimentary_growth()
     start = anchor if free or complimentary else state.get('subscription',{}).get('start',anchor)
     n = period(start, now)
     month = str(shift(start,n))

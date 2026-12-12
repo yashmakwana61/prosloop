@@ -87,7 +87,7 @@ def action(state,path,data):
             sub['status']='cancelling'
             pipeline.save(state)
         return {'message':'Cancellation scheduled for the end of the paid term.'}
-    if state.get('complimentary_growth') is True:
+    if billing.complimentary_growth():
         raise ValueError('This workspace has complimentary Growth access and does not need checkout.')
     reference=secrets.token_hex(16)
     notes={'workspace':Path(pipeline.database_path()).stem,'ref':reference}

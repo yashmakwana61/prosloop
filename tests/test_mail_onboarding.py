@@ -59,6 +59,21 @@ with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ,dict(
         assert state['prospects'][0]['status']=='Opted out'
         assert state['mailboxes'][sender]['imap_cursor']==12
         outgoing.return_value.send_message.assert_not_called()
+    lead = state['prospects'][0]
+    lead.update(status='Waiting', due=1)
+    pipeline.remove_mailbox(state,sender)
+    pipeline.remove_mailbox(state,sender)
+    pipeline.save(state)
+    state=pipeline.load()
+    assert not state['tokens'] and state['mailboxes'][sender]['tokens']=={}
+    assert not app.public({**state,'prospects':[]})['mailboxes']
+    assert state['prospects'][0]['approved_sender']==sender
+    assert not pipeline.selected_mailbox(state)
+    denied(lambda:pipeline.remove_mailbox(state,'someone@example.org'))
+    with patch.object(mail,'validate'):
+        mail.custom(state,config,True)
+    box=pipeline.load()['mailboxes'][sender]
+    assert not box.get('removed') and box['paused']
     path=Path(folder)/('a'*64+'.sqlite3')
     pipeline.DATABASE.set(path)
     state=pipeline.load()
