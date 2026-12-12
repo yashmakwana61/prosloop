@@ -188,6 +188,15 @@ def change(state, path, data):
             raise ValueError('Action unavailable.')
 
 
+BRAND_ASSETS = {
+    '/favicon.png': 'brand/prosloop-favicon.png',
+    '/favicon.ico': 'brand/prosloop-favicon.png',
+    '/brand/prosloop-light.png': 'brand/logo-light.png',
+    '/brand/prosloop-dark.png': 'brand/logo-dark.png',
+    '/brand/prosloop-mark.png': 'brand/logo-mark.png',
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         # OAuth codes and query parameters stay out of logs.
@@ -219,6 +228,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.valid_host():
             return self.respond(403, {'error': 'Use the 127.0.0.1 address from the terminal.'})
         url = urlsplit(self.path)
+        if url.path in BRAND_ASSETS:
+            return self.respond(200, (ROOT / BRAND_ASSETS[url.path]).read_bytes(), 'image/png')
         asset = {'/': ('index.html', 'text/html'), '/workspace': ('index.html', 'text/html'),
                  '/welcome': ('landing.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/workspace.js': ('workspace.js','text/javascript'),
                  '/style.css': ('style.css', 'text/css'),

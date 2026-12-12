@@ -918,3 +918,17 @@ body.auth-entry {
  .workspace .workspace-nav nav { overflow:auto; flex-wrap:wrap; }
  .connection-fields .grid {grid-template-columns:1fr;}
 }
+
+/* ProsLoop logo lockups for light and dark surfaces. */
+.brand-logo { display: block; width: 160px; height: 52px; object-fit: contain; flex: none; }
+.brand-logo-dark { display: none; }
+[data-theme="dark"] .workspace-nav .brand-logo-light,
+[data-theme="dark"] .entry-header .brand-logo-light,
+.landing .preview-brand .brand-logo-light { display: none; }
+[data-theme="dark"] .workspace-nav .brand-logo-dark,
+[data-theme="dark"] .entry-header .brand-logo-dark,
+.landing .preview-brand .brand-logo-dark { display: block; }
+.site-footer .brand-logo, .preview-brand .brand-logo { width: 122px; height: 40px; }
+@media (max-width: 580px) {
+  .brand-logo { width: 132px; height: 44px; }
+}

@@ -317,7 +317,7 @@ class Connector:
                 or not TOKEN_STRUCTURE.fullmatch(challenge) or len(query.get('state','')) > 1024):
             return self.respond(400, {'error':'invalid_oauth_request'})
         if not workspace:
-            page = ('<!doctype html><meta charset=utf-8><title>Connect Loop</title><p>'
+            page = ('<!doctype html><meta charset=utf-8><title>Connect ProsLoop</title><link rel="icon" type="image/png" href="/favicon.png"><p>'
                     '<a href="/workspace" target="_blank" rel="noopener">Sign in to ProsLoop</a> in the new tab, then reload this page.</p>')
             return self.respond(401, page.encode(), content_type='text/html; charset=utf-8')
         if submit:
@@ -335,7 +335,7 @@ class Connector:
         hidden = ''.join(f'<input type="hidden" name="{k}" value="{html.escape(v,quote=True)}">' for k,v in fields.items())
         service = 'Claude' if client == 'loop-claude' else 'ChatGPT'
         page = ('<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width">'
-                '<title>Connect Loop</title><link rel=stylesheet href=/style.css><body class=auth><main>'
+                '<title>Connect ProsLoop</title><link rel="icon" type="image/png" href="/favicon.png"><link rel=stylesheet href=/style.css><body class=auth><main><a class="brand" href="/"><img class="brand-logo" src="/brand/prosloop-light.png" alt="ProsLoop"></a>'
                 f'<h1>Connect {service} to ProsLoop</h1><p>This allows prospect research and saving sequence drafts in your workspace.</p>'
                 f'<form method="post" action="/connectors/authorize">{hidden}<button>Allow access</button></form></main></body>')
         # Preserve the browser's Origin on the same-origin form POST only.
