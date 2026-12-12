@@ -1,0 +1,348 @@
+function control(label,fn,primary=false) {
+  const b=el('button',label,primary?'':'secondary');
+  b.type='button';
+  b.onclick=fn;
+  return b;
+}
+
+async function workspaceRequest(route,data={}) {
+  const response=await fetch('/api/'+route,{method:'POST',headers:{'Content-Type':'application/json','X-Sales-Token':state.csrf},body:JSON.stringify(data)});
+  const result=await response.json();
+  if(!response.ok) throw new Error(result.error || 'Please try again.');
+  return result;
+}
+
+const when=timestamp=>new Date(timestamp*1000).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric',timeZone:'UTC'});
+let priceCycle='monthly';
+
+function renderAccount(){
+  const v=state.billing;
+  const left=v.remaining.research;
+  const fraction=v.used.research/v.limits.research;
+  $('#balance-link').textContent=left+' lead credits'+(fraction>=.95?' · Nearly used':fraction>=.8?' · Low balance':'');
+  $('#balance-link').classList.toggle('balance-low',fraction>=.8);
+  const actions=$('#provider-actions');
+  actions.replaceChildren(...providerActions(false));
+  const chooser=$('#campaign-chooser');
+  if(!chooser.contains(document.activeElement)){
+    const select=el('select');
+    select.setAttribute('aria-label','Current campaign');
+    for(const c of state.campaigns){
+      const option=new Option(c.name+(c.included?'':' · Paused'),c.id,false,c.active);
+      option.disabled=!c.included;
+      select.add(option);
+    }
+    async function change(data){
+      if(await action('campaign/switch',{...data,revision:state.setup.revision},'Campaign selected.')){
+        fillSettings();
+        await load(true);
+      } else select.value=state.campaigns.find(c=>c.active).id;
+    }
+    select.onchange=()=>change({id:select.value});
+    chooser.replaceChildren(select,control('New campaign',()=>{
+      if(state.campaigns.length>=v.limits.campaigns){location.hash='billing';return;}
+      const name=window.prompt('Campaign name. Start with the current targeting and an empty selection.');
+      if(name) change({name});
+    }),el('span',state.campaigns.length+' of '+v.limits.campaigns+' campaigns · Shared pipeline','hint'));
+  }
+}
+
+function drawBilling(){
+  const root=$('#billing'),v=state.billing;
+  const intro=el('header',undefined,'page-head');
+  intro.append(el('h1','Subscription & billing'),control('Refresh',()=>load()));
+  const overview=el('div',undefined,'panel plan-summary');
+  overview.append(el('h2',v.name+' · '+v.status),
+    el('p',v.name==='Free'?'75 credits unlock each month, up to 900 per year. Unused free credits expire '+when(v.anniversary)+'.':
+    v.until?'Paid through '+when(v.until)+' · '+v.cycle:'Account plan'),
+    el('p','Next monthly allocation · '+when(v.refresh)+' UTC. Purchased credits remaining · '+v.packs,'hint'));
+  const bars=el('div',undefined,'usage-bars');
+  for(const [key,label] of Object.entries({research:'LeadEngine',verification:'Paid verification',ai:'AI sequences',emails:'Send attempts',mailboxes:'Mailboxes'})){
+    const line=el('div'),used=v.used[key],cap=v.limits[key],bar=el('progress');
+    if(cap===null){
+      line.append(el('strong',label),el('span',used.toLocaleString()+' used / Unlimited'));
+      bars.append(line);
+      continue;
+    }
+    bar.max=cap;bar.value=used;bar.setAttribute('aria-label',label);
+    line.append(el('strong',label),el('span',used+' / '+cap),bar);
+    if(used/cap>=.8)line.append(el('small',used>=cap?'Allowance used':used/cap>=.95?'95% used':'80% used','balance-low'));
+    bars.append(line);
+  }
+  overview.append(bars);
+  const pay=async(route,data)=>{
+    if(busy)return;
+    busy=true;
+    const notice=$('#notice');
+    notice.textContent='Contacting Razorpay…';
+    try{
+      const res=await workspaceRequest('billing/'+route,data);
+      if(res.redirect){location.assign(res.redirect);return;}
+      notice.textContent=res.message;
+      await load();
+    }catch(e){notice.textContent=e.message;notice.scrollIntoView({block:'nearest'});}
+    finally{busy=false;}
+  };
+  if(v.subscription_id && v.checkout){
+    const manage=el('div',undefined,'actions');
+    manage.append(control('Manage payment',()=>pay('manage',{})));
+    if(v.status!=='cancelling' && v.until>Date.now()/1000)
+      manage.append(control('Cancel renewal',()=>{
+        if(confirm('Stop recurring payments after this paid term? Your drafts and contacts will stay in ProsLoop.'))pay('cancel',{confirm:v.subscription_id});
+      }));
+    overview.append(manage);
+  }
+  const cycle=el('div',undefined,'actions');
+  for(const value of ['monthly','annual']){
+    const b=control(value==='monthly'?'Monthly':'Annual · 2 months free',()=>{priceCycle=value;drawBilling();},value===priceCycle);
+    b.setAttribute('aria-pressed',String(value===priceCycle));cycle.append(b);
+  }
+  root.replaceChildren(intro,overview,el('h2','Choose a plan'),cycle);
+  if(!v.checkout || v.mode==='test')root.append(el('p',v.checkout?'Razorpay test mode · Use test payment details only.':'Online payments are not configured. Your current allowances remain available.','hint'));
+  const plans=el('div',undefined,'pricing-options');
+  for(const [name,plan] of Object.entries(v.plans)){
+    const card=el('article',undefined,'panel plan-option'+(name==='Founder'?' recommended':''));
+    card.append(el('h3',name),el('strong','$'+plan[priceCycle]+(priceCycle==='monthly'?' / month':' / year'),'plan-price'),
+      el('p',plan.research.toLocaleString()+' leads / '+(name==='Free'?'year':'month')),
+      el('p',plan.verification+' checks · '+plan.ai+' AI sequences / month'),
+      el('p',plan.mailboxes+' mailboxes · '+plan.campaigns+' campaigns'),
+      el('p',plan.emails===null?'Unlimited emails per month':plan.emails.toLocaleString()+' emails / month'));
+    const current=name===v.name, available=v.offers.includes(name+'-'+priceCycle);
+    const buy=control(current?'Current plan':name==='Free'?'Included':available?'Continue to Razorpay':'Unavailable',
+      ()=>pay('checkout',{tier:name,cycle:priceCycle}),name==='Founder');
+    buy.disabled=current||!available||v.name!=='Free';
+    card.append(buy);plans.append(card);
+  }
+  root.append(plans,el('p','USD · Recurring plans renew until cancelled. Credits refresh monthly even on annual plans. Cancel renewal before changing paid plans.','hint'));
+  root.append(el('p','Growth has no monthly sending cap. Daily safety limits, mailbox provider limits and approval rules still apply.','hint'));
+  const packs=el('div',undefined,'actions');
+  for(const [count,price] of Object.entries(v.packs)){
+    const b=control(count+' leads · $'+price,()=>pay('checkout',{pack:Number(count)}));
+    b.disabled=!v.checkout;packs.append(b);
+  }
+  root.append(el('h2','One-time credit packs'),packs,el('h2','Billing history'));
+  if(!v.receipts.length)root.append(el('p','No payments yet.','hint'));
+  for(const r of [...v.receipts].reverse()){
+    const text=[when(r.at),r.payment,'USD '+(r.amount/100).toFixed(2),r.refunded?'Refunded USD '+r.refunded/100:'Paid'].join(' · ');
+    const link=el('a','Download receipt');
+    link.href='data:text/plain;charset=utf-8,'+encodeURIComponent('ProsLoop payment receipt\n'+text+'\nRazorpay transaction record');
+    link.download=r.payment+'.txt';
+    const row=el('div',undefined,'actions');row.append(el('span',text),link);root.append(row);
+  }
+  root.append(el('h2','Recent usage'));
+  const log=el('div',undefined,'panel usage-log');
+  if(!v.history.length)log.append(el('p','No credits used yet.'));
+  for(const r of v.history)log.append(el('p',when(r.at)+' · '+r.kind+' · '+r.units));
+  root.append(log);
+}
+
+function providerActions(gmail=true){
+  const list=[];
+  if(gmail){
+    const google=control('Connect Gmail',()=>state.hosted?location.assign('/connect-gmail'):action('connect',{}),true);
+    google.disabled=!state.google;list.push(google);
+  }
+  const ms=control('Microsoft 365 / Outlook',()=>mailDialog(true));
+  ms.disabled=!state.microsoft;
+  if(ms.disabled)ms.title='Microsoft OAuth is not configured on this server.';
+  list.push(ms,control('Other mailbox',()=>mailDialog(false)));
+  return list;
+}
+
+function inputRow(label,name,value='',type='text'){
+  const wrap=el('label',label),input=el(type==='textarea'?'textarea':'input');
+  if(type!=='textarea')input.type=type;
+  input.name=name;input.value=value;
+  wrap.append(input);return wrap;
+}
+
+function mailDialog(ms,address=''){
+  const {body,button,note,dialog}=workflow(ms?'Connect Microsoft':'Connect a mailbox');
+  const form=el('form',undefined,'connection-fields');
+  form.onsubmit=e=>e.preventDefault();
+  form.append(inputRow('Mailbox address','email',address,'email'));
+  body.append(form);
+  if(ms){
+    body.prepend(el('p','Use the address you will authorize. Microsoft must allow IMAP and authenticated SMTP.'));
+    button('Continue to Microsoft',async()=>{const r=await workspaceRequest('mail/microsoft',{email:form.elements.email.value.trim()});location.assign(r.redirect);});
+    return;
+  }
+  const presets={gmail:['smtp.gmail.com','imap.gmail.com'],outlook:['smtp.office365.com','outlook.office365.com'],
+    zoho:['smtp.zoho.com','imap.zoho.com'],hostinger:['smtp.hostinger.com','imap.hostinger.com'],
+    titan:['smtp.titan.email','imap.titan.email'],namecheap:['mail.privateemail.com','mail.privateemail.com'],
+    workmail:['smtp.mail.us-east-1.awsapps.com','imap.mail.us-east-1.awsapps.com']};
+  const preset=el('select');
+  preset.setAttribute('aria-label','Server preset');
+  preset.add(new Option('Custom servers',''));
+  Object.keys(presets).forEach(k=>preset.add(new Option(k==='workmail'?'Amazon WorkMail (US East 1)':k,k)));
+  form.append(preset);
+  for(const [protocol,label,ports] of [['smtp','Outgoing SMTP',[587,465]],['imap','Incoming IMAP',[993,143]]]){
+    const line=el('div',undefined,'grid'),port=el('select'),portLabel=el('label','Port and encryption');
+    port.name=protocol+'_port';
+    ports.forEach(p=>port.add(new Option(p+([465,993].includes(p)?' · TLS':' · STARTTLS'),p)));
+    portLabel.append(port);line.append(inputRow(label,protocol),portLabel);form.append(line);
+  }
+  preset.onchange=()=>{
+    const servers=presets[preset.value]||['',''];
+    form.elements.smtp.value=servers[0];form.elements.imap.value=servers[1];
+    form.elements.smtp_port.value=['titan','hostinger','namecheap','workmail'].includes(preset.value)?'465':'587';
+  };
+  form.elements.email.onchange=()=>{
+    const domain=form.elements.email.value.toLowerCase().split('@')[1];
+    if(!form.elements.smtp.value && !form.elements.imap.value){
+      preset.value=({ 'gmail.com':'gmail','outlook.com':'outlook','hotmail.com':'outlook','zoho.com':'zoho'})[domain]||'';
+      preset.onchange();
+    }
+  };
+  form.append(inputRow('App password','password','','password'));
+  form.elements.password.autocomplete='new-password';
+  body.append(el('p','Sign in with your full email address. Both servers receive this credential. Check the hostnames first. Testing authenticates without sending mail.','hint'));
+  const values=()=>({...Object.fromEntries(new FormData(form)),username:form.elements.email.value});
+  button('Test connection',async()=>{note.textContent=(await workspaceRequest('mail/test',values())).message;});
+  button('Save mailbox',async()=>{
+    await workspaceRequest('mail/save',values());form.reset();dialog.close();await load();
+    if(location.hash==='#onboard')drawWelcome();
+  });
+}
+
+const welcomeSteps=['Company','Audience','Mailbox','Preferences','Review'];
+let welcomeVersion=0;
+function drawWelcome(){
+  const root=$('#onboard'),saved=state.onboarding,profile=state.profile,campaign=state.campaign;
+  const version=++welcomeVersion;
+  const step=Math.max(0,welcomeSteps.indexOf(saved.step));
+  const top=el('header',undefined,'page-head'),layout=el('div',undefined,'welcome-layout');
+  const rail=el('aside',undefined,'panel welcome-rail'),form=el('form',undefined,'panel welcome-form');
+  const feedback=el('p','Saved','hint');feedback.setAttribute('role','status');
+  top.append(el('h1','Set up your workspace'),control('Save & exit',()=>move(step,{skip:true},'pipeline')));
+  root.replaceChildren(top,layout);layout.append(rail,form);
+  rail.append(el('strong','Step '+(step+1)+' of 5'));
+  const meter=el('progress');meter.max=5;meter.value=step+1;rail.append(meter);
+  const complete=[!state.setup.errors.company.length,!!campaign.geo,state.mailboxes.some(b=>b.connected),!!saved.days,!!saved.complete];
+  welcomeSteps.forEach((name,i)=>{
+    const link=control((complete[i]?'✓  ':i+1+'  ')+name,()=>move(i));
+    if(i===step)link.setAttribute('aria-current','step');
+    rail.append(link);
+  });
+  rail.append(el('p','No outreach starts here. Review and authorize each campaign separately.','hint'));
+  const title=['Tell us about your company','Who should we find?','Connect your mailbox','Set your sending preferences','Review your workspace'][step];
+  form.append(el('h2',title));
+  const fields=(items,group,source)=>{
+    for(const [key,label,type] of items){
+      const row=inputRow(label,key,source[key]??'',type);
+      row.lastChild.dataset.group=group;
+      form.append(row);
+    }
+  };
+  if(step===0){
+    form.append(el('p','Company details apply across your workspace.','hint'));
+    fields([['website','Company website','url']],'profile',profile);
+    const hints=el('div',undefined,'suggestions');
+    form.append(control('Read my website',async()=>{
+      hints.textContent='Reading the public page…';
+      try{
+        const result=await workspaceRequest('website',{website:form.elements.website.value});
+        hints.replaceChildren();
+        for(const [name,value] of Object.entries(result)){
+          if(!value)continue;
+          const row=el('div');
+          row.append(el('p',value),control('Apply '+(name==='company'?'name':'description'),()=>{
+            const f=form.elements[name];
+            if(f.value && !confirm('Replace the current value with this suggestion?'))return;
+            f.value=value;f.dispatchEvent(new Event('input',{bubbles:true}));row.remove();
+          }));
+          hints.append(row);
+        }
+        if(!hints.children.length)hints.textContent='No company details found. Enter them below.';
+      }catch(e){hints.textContent=e.message;}
+    }),hints);
+    fields([['company','Company name'],['profile','What do you sell?','textarea'],['booking','Booking link (optional)','url']],'profile',profile);
+    fields([['industry','Your industry (optional)'],['offer','Why customers choose you (optional)']],'extra',saved);
+  }else if(step===1){
+    fields([['market','Who do you sell to?']],'profile',profile);
+    fields([['geo','Countries or regions'],...audienceFields],'campaign',campaign);
+    fields([['pain','Customer pain points (optional)'],['exclude','Exclude company domains (comma separated)']],'extra',saved);
+  }else if(step===2){
+    form.append(el('p','You can discover prospects and prepare drafts without connecting a mailbox.'));
+    for(const b of state.mailboxes)form.append(el('strong',b.email+' · '+(b.connected?'Connected':'Needs attention')));
+    const actions=el('div',undefined,'actions');actions.append(...providerActions());form.append(actions);
+    if(!state.microsoft)form.append(el('p','Microsoft OAuth is not configured on this server.','hint'));
+    form.append(setupLink('Manage accounts and signatures','company/mailboxes'));
+  }else if(step===3){
+    fields([['daily','Daily email limit (1–25)','number'],['cap','Maximum follow-ups (0–5)','number']],'campaign',campaign);
+    const zone=el('select'),label=el('label','Time zone');
+    zone.name='timezone';zone.dataset.group='extra';
+    const local=saved.timezone||Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC';
+    for(const z of new Set(['UTC',local,...(Intl.supportedValuesOf?.('timeZone')||[])]))zone.add(new Option(z,z,false,z===local));
+    label.append(zone);form.append(label,el('strong','Sending days'));
+    const days=el('div',undefined,'actions');
+    ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].forEach((name,i)=>{
+      const check=el('input'),row=el('label',undefined,'setup-choice');
+      check.type='checkbox';check.name='day';check.value=i;check.checked=(saved.days||[0,1,2,3,4,5,6]).includes(i);
+      row.append(check,el('span',name));days.append(row);
+    });
+    form.append(days,el('p','Replies pause follow-ups. Opt-outs, rejections, bounces, booked meetings and the cap stop outreach. Daily limits reset at midnight UTC.','hint'));
+    const box=state.mailboxes[0];
+    if(box){
+      form.append(el('p','Default mailbox · '+box.email));
+      fields([['name','Sender name'],['signature','Signature (plain text)','textarea']],'box',box);
+    }
+  }else{
+    const sections=[
+      [profile.company,profile.website,profile.profile,profile.booking,saved.offer,saved.industry],
+      [profile.market,campaign.geo,campaign.industry,campaign.company_size,campaign.roles,campaign.keywords,saved.pain,saved.exclude],
+      state.mailboxes.map(b=>b.email+' · '+(b.connected?'Connected':'Needs attention')),
+      [campaign.daily+' per day',campaign.cap+' follow-ups',saved.timezone||'UTC',(saved.days||[0,1,2,3,4,5,6]).map(d=>['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][d]).join(', '),state.mailboxes[0]?.name,state.mailboxes[0]?.signature]
+    ];
+    sections.forEach((details,i)=>{
+      const line=el('div',undefined,'setup-check-row'),text=el('div');
+      text.append(el('strong',welcomeSteps[i]),el('p',details.filter(Boolean).join(' · ')||(i===2?'Skipped · Drafts only':'Needs attention')));
+      line.append(text,control('Edit',()=>move(i)));form.append(line);
+    });
+    form.append(el('p',state.billing.name+' · '+state.billing.remaining.research+' LeadEngine credits available'));
+    if(state.setup.errors.company.length||!campaign.geo)form.append(el('p','Complete company details and geography to finish.','setup-blocker'));
+  }
+  let revision=state.setup.revision,timer,chain=Promise.resolve(),moving=false;
+  function values(){
+    const result={};
+    for(const input of form.querySelectorAll('[data-group]')){
+      const g=input.dataset.group;
+      if(g==='extra')result[input.name]=input.value;
+      else (result[g]??={})[input.name]=input.value;
+    }
+    if(step===3)result.days=new FormData(form).getAll('day').map(Number);
+    if(result.box)result.box.id=state.mailboxes[0].id;
+    return result;
+  }
+  function persist(extra={}){
+    clearTimeout(timer);
+    const patch={...values(),...extra};
+    feedback.textContent='Saving…';
+    chain=chain.catch(()=>{}).then(async()=>{
+      const next=await workspaceRequest('onboarding',{revision,values:patch});
+      revision=next.setup.revision;
+      if(version===welcomeVersion){state=next;feedback.textContent='Saved';}
+    }).catch(e=>{feedback.textContent=e.message+' Your edits remain here. Retry or reload.';throw e;});
+    return chain;
+  }
+  async function move(i,extra={},destination){
+    if(moving)return;
+    moving=true;
+    form.inert=true;
+    try{
+      await persist({step:welcomeSteps[i],...extra});
+      if(version!==welcomeVersion)return;
+      fillSettings();
+      if(destination){location.hash=destination;render();}
+      else drawWelcome();
+    }catch{form.inert=false;moving=false;}
+  }
+  form.oninput=()=>{clearTimeout(timer);feedback.textContent='Unsaved changes';timer=setTimeout(()=>persist().catch(()=>{}),650);};
+  const buttons=el('div',undefined,'actions');
+  if(step)buttons.append(control('Back',()=>move(step-1)));
+  const next=el('button',step===4?'Finish setup':step===2&&!state.mailboxes.length?'Skip for now':'Save & continue');
+  buttons.append(next,feedback);
+  form.append(buttons);
+  form.onsubmit=e=>{e.preventDefault();if(step===4)move(4,{finish:true},'campaign');else move(step+1);};
+}
+

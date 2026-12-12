@@ -4,49 +4,32 @@ import os
 import re
 from datetime import datetime, timezone
 
+import billing
 import campaign_setup
 import pipeline
 import providers
 
 
-def plan():
-    workspace = getattr(pipeline.DATABASE.get(), 'stem', '')
-    paid = workspace in set(os.getenv('LOOP_PAID_WORKSPACES', '').split(','))
-    return {'name': 'Pro' if paid else 'Free', 'research': 500 if paid else 10, 'ai': 500 if paid else 0}
-
-
-def usage(state):
-    month = datetime.now(timezone.utc).strftime('%Y-%m')
-    if state.get('integration_usage', {}).get('month') != month:
-        state['integration_usage'] = {'month': month, 'research': 0, 'ai': 0}
-    return state['integration_usage']
-
-
-def reserve(state, kind):
-    available = plan()[kind]
-    counters = usage(state)
-    if counters[kind] >= available:
-        raise ValueError(f'Your plan has no {kind} credits left this month.')
-    counters[kind] += 1
-    pipeline.save(state)
-
-
 def find(state, count=None):
     campaign_setup.profile_values(state['profile'])
     campaign_setup.campaign_values(state['campaign'])
-    remaining = plan()['research'] - usage(state)['research']
-    if remaining <= 0:
-        raise ValueError('Your plan has no prospect research credits left this month.')
     campaign = dict(state['campaign'])
     if count is not None:
         if type(count) is not int or not 1 <= count <= 20:
             raise ValueError('Prospect count must be between 1 and 20.')
         campaign['count'] = min(campaign['count'], count)
-    campaign['count'] = min(campaign['count'], remaining)
+    campaign['count'] = billing.begin_search(state, campaign['count'])
+    def verify(address):
+        billing.allowance(state,'verification')
+        result = providers.verify_email(address)
+        billing.spend(state,'verification')
+        return result
     existing = {p['email'] for p in state['prospects']}
-    found = providers.research(state['profile'], campaign, existing, charge=lambda: reserve(state, 'research'))
-    pipeline.add(state, found)
-    pipeline.save(state)
+    found = providers.research(state['profile'], campaign, existing, charge=lambda: None, check=verify)
+    def persist(db, selected):
+        pipeline.add(state, selected)
+        pipeline.save(state,transaction=db)
+    found, _ = billing.reveal(state,found,persist=persist)
     return [prospect_summary(row) for row in found]
 
 
@@ -84,9 +67,9 @@ def ai_draft(state, row):
     key = os.getenv('OPENAI_API_KEY')
     if not key:
         raise ValueError('OpenAI drafting is being configured.')
-    reserve(state, 'ai')
+    billing.allowance(state,'ai')
     cap = state['campaign']['cap']
-    data = dict(company=state['profile'], prospect=prospect_summary(row), followup_count=cap)
+    data = dict(context={k:state.get('onboarding',{}).get(k,'') for k in ('industry','offer','pain')},company=state['profile'], prospect=prospect_summary(row), followup_count=cap)
     properties = {'subject': {'type':'string'}, 'initial': {'type':'string'},
                   'followups': {'type':'array', 'items':{'type':'string'}}}
     _, reply = providers.request('https://api.openai.com/v1/responses', {
@@ -110,4 +93,6 @@ def ai_draft(state, row):
             raise ValueError()
     except (KeyError, TypeError, ValueError):
         raise ValueError('OpenAI did not return the requested sequence. The previous draft is still available.') from None
-    return save_draft(state, row, result['subject'], result['initial'], result['followups'])
+    saved = save_draft(state, row, result['subject'], result['initial'], result['followups'])
+    billing.spend(state,'ai')
+    return saved

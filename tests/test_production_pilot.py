@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory() as scratch:
     hosted.ROOT = base / 'data'
     hosted.ROOT.mkdir()
     workspace = 'a' * 64
+    os.environ['LOOP_PAID_WORKSPACES'] = workspace  # two-mailbox Founder fixture
     db = hosted.ROOT / (workspace + '.sqlite3')
     context = p.DATABASE.set(db)
     server = hosted.app.ThreadingHTTPServer(('127.0.0.1', 0), hosted.Hosted)

@@ -59,7 +59,7 @@ def stamp(value):
 
 def revision(state):
     return stamp([state['profile'], state['campaign'], pipeline.sending_settings(state),
-                  state.get('setup', {})])
+                  state.get('setup', {}),state.get('onboarding',{}),state.get('campaign_id','main'),[(k,b.get('name'),b.get('signature')) for k,b in state.get('mailboxes',{}).items()]])
 
 
 def check_revision(state, expected):
@@ -115,7 +115,8 @@ def review(state, live):
     selected = draft.get('prospects', [])
     key = sender(state)
     mailbox = pipeline.mailboxes(state).get(key, {})
-    connected = bool(mailbox.get('tokens') and not mailbox.get('error') and not mailbox.get('paused'))
+    import billing
+    connected = bool(billing.mailbox_allowed(state,key) and mailbox.get('tokens') and not mailbox.get('error') and not mailbox.get('paused'))
     errors = {'company': [], 'campaign': [], 'prospects': []}
     for field, label in PROFILE.items():
         if field != 'booking' and not state['profile'].get(field):
@@ -129,7 +130,7 @@ def review(state, live):
     except ValueError as error:
         errors['campaign'].append(str(error))
     if not connected:
-        errors['campaign'].append('Choose an active, connected Gmail mailbox.')
+        errors['campaign'].append('Choose an active, connected Gmail, Outlook or SMTP mailbox.')
     if not live:
         errors['campaign'].append('Sending is disabled in this workspace. Enable live mode before authorizing.')
     if not selected:

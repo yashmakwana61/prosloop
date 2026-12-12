@@ -8,6 +8,7 @@ import threading
 import time
 from urllib.parse import urlencode, urlsplit
 
+import billing
 import campaign_setup
 import pipeline
 import providers
@@ -23,7 +24,7 @@ PUBLISHED = {'mailto', 'jsonld', 'text', 'cf'}
 
 
 def criteria_revision(state):
-    return campaign_setup.stamp([state['profile'], state['campaign']])
+    return campaign_setup.stamp([state['profile'],state['campaign'],state.get('campaign_id'),state.get('onboarding',{}).get('exclude')])
 
 
 def research_snapshot(state, count):
@@ -36,6 +37,7 @@ def research_snapshot(state, count):
     for row in state['prospects']:
         if row.get('signal', '').endswith('(live directory check).') and row.get('email_source'):
             directories[row['email_source']] = row['company']
+    campaign['exclude']=state.get('onboarding',{}).get('exclude','')
     return profile, campaign, min(count, campaign['count']), existing, directories
 
 
@@ -116,7 +118,7 @@ def discover(snapshot, fetcher=None, searcher=None):
     industry = [x.strip() for x in campaign.get('industry', '').split(',') if x.strip()][:4]
     keywords = [campaign[key] for key in ('keywords', 'company_size') if campaign.get(key)]
     icp = ICP(industries=industry or [profile['market']], keywords=keywords, geographies=[campaign['geo']],
-              titles=configured_titles, exclude_domains=[util.reg_domain(profile['website'])])
+              titles=configured_titles, exclude_domains=[util.reg_domain(profile['website']),*[d.strip().lower() for d in campaign.get('exclude','').split(',') if d.strip()]])
     settings = Settings(max_companies=min(count * 2, 10), max_queries=3, results_per_query=6, max_pages=4,
                         follow_directories=False, enrich_search=False, check_mx=False, smtp_verify=False)
     searcher = searcher or PublicSearch()
@@ -185,12 +187,19 @@ def save_preview(state, revision, rows, requested, *, researched=False):
         if pipeline.email_key(row['email']) not in remaining:
             candidates.append(dict(row, candidate_id=secrets.token_hex(8)))
             remaining.add(pipeline.email_key(row['email']))
+    charged = 0
     batch = {'preview_id': secrets.token_urlsafe(18), 'expires': int(time.time()) + BATCH_TTL,
              'revision': revision, 'candidates': candidates, 'researched': researched}
-    state['leadengine_preview'] = batch
-    pipeline.save(state)
+    def persist(db, selected):
+        batch['candidates'] = selected
+        state['leadengine_preview'] = batch
+        pipeline.save(state,transaction=db)
+    if researched:
+        persist(None,candidates)
+    else:
+        candidates, charged = billing.reveal(state, candidates, persist=persist)
     return {key: batch[key] for key in ('preview_id', 'candidates')} | {
-        'requested': requested, 'found': len(candidates), 'verification': 'pending',
+        'charged': charged, 'requested': requested, 'found': len(candidates), 'verification': 'pending',
         'expires_in_seconds': BATCH_TTL}
 
 

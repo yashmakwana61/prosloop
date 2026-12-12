@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import threading
 import time
@@ -10,6 +11,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+import billing
+import mail_transport
+import onboarding
+import payments
 import campaign_setup
 import integrations
 import pipeline as p
@@ -34,11 +39,12 @@ def workspace_lock(path=None):
 
 def public(state, *, include_setup=True):
     boxes = p.mailboxes(state)
+    view = billing.summary(state,True)
     date = datetime.now(timezone.utc).date().isoformat()
     usage = p.daily_usage(state, date)
     return {**{key: state[key] for key in ('profile', 'campaign', 'prospects', 'sender', 'notice')},
             'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
-                           'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
+                           'kind':box.get('kind','Gmail'), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
                            'last_sync': box.get('last_sync')}
                           for key, box in boxes.items()],
             **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
@@ -49,7 +55,9 @@ def public(state, *, include_setup=True):
             'board_order': state.get('board_order', []),
             'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': bool(os.getenv('HUNTER_API_KEY')) or mailbox_verifier.available(),
             'research': True, 'sandbox': os.getenv('LOOP_DRAFT_SANDBOX') == '1',
-            'integrations': {'plan': integrations.plan(), 'usage': integrations.usage(state),
+            'campaigns':onboarding.campaigns(state), 'microsoft':mail_transport.microsoft_ready(),
+            'billing': {**view, **payments.options(state)}, 'onboarding':state.get('onboarding',{}),
+            'integrations': {'plan': dict(view['limits'],name=view['name']), 'usage': view['used'],
                              'ai_configured': bool(os.getenv('OPENAI_API_KEY'))} if ORIGIN.startswith('https://') else None}
 
 
@@ -140,7 +148,9 @@ def change(state, path, data):
         elif path == '/api/queue':
             p.queue(state, prospect, data, LIVE, time.time())
         elif path == '/api/verify' and not prospect['demo'] and prospect['status'] == 'Draft':
+            billing.allowance(state,'verification')
             result = providers.verify_email(prospect['email'])
+            billing.spend(state,'verification')
             prospect['verification'] = result
             if result == 'opted_out':
                 p.apply_reply(prospect, 'Opted out')
@@ -210,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Use the 127.0.0.1 address from the terminal.'})
         url = urlsplit(self.path)
         asset = {'/': ('index.html', 'text/html'), '/workspace': ('index.html', 'text/html'),
-                 '/welcome': ('landing.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
+                 '/welcome': ('landing.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'), '/workspace.js': ('workspace.js','text/javascript'),
                  '/style.css': ('style.css', 'text/css'),
                  '/theme.js': ('theme.js', 'application/javascript'),
                  '/vendor/quill.js': ('vendor/quill.js', 'application/javascript'),
@@ -298,12 +308,11 @@ class Handler(BaseHTTPRequestHandler):
                     if (prospect.get('bouncer_check') in ('deliverable', 'undeliverable', 'risky', 'unknown')
                             and time.time() - prospect.get('mailbox_checked_at', 0) < 900):
                         return self.respond(200, public(state))
-                result, bouncer = mailbox_verifier.verify_with_fallback(email)
-                with workspace_lock():
-                    state = p.load()
-                    prospect = integrations.get_draft(state, data.get('id'))
-                    if prospect['email'] != email:
-                        raise ValueError('The email address changed. Verify it again.')
+                    if os.getenv('BOUNCER_API_KEY'):
+                        billing.allowance(state,'verification')
+                    result, bouncer = mailbox_verifier.verify_with_fallback(email)
+                    if bouncer and bouncer!='unavailable':
+                        billing.spend(state,'verification')
                     prospect.update(mailbox_check=result, bouncer_check=bouncer, mailbox_checked_at=int(time.time()))
                     if bouncer == 'deliverable':
                         prospect['verification'] = 'valid'
@@ -326,6 +335,27 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, result)
             with workspace_lock():
                 state = p.load()
+                if path == '/api/campaign/switch':
+                    onboarding.switch(state,data)
+                    p.save(state)
+                    return self.respond(200,public(state))
+                if path == '/api/onboarding':
+                    onboarding.save(state,data)
+                    p.save(state)
+                    return self.respond(200,public(state))
+                if path == '/api/website':
+                    return self.respond(200,onboarding.suggest(data.get('website')))
+                if path in ('/api/mail/test','/api/mail/save'):
+                    return self.respond(200, mail_transport.custom(state,data,path.endswith('/save')))
+                if path == '/api/mail/microsoft':
+                    email=data.get('email','')
+                    if not isinstance(email,str) or not re.fullmatch(r'[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+',email):
+                        raise ValueError('Enter the Microsoft mailbox email.')
+                    state['ms_email']=email.lower()
+                    billing.require_mailbox(state,email.lower())
+                    return self.respond(200,mail_transport.start(state,ORIGIN))
+                if path in ('/api/billing/checkout','/api/billing/cancel','/api/billing/manage'):
+                    return self.respond(200, payments.action(state,path,data))
                 if path == '/api/google-client':
                     if google_ready():
                         raise ValueError('Google OAuth is already configured.')

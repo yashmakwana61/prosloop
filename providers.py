@@ -61,7 +61,7 @@ TARGET_FIELDS = {'industry': 'Industries', 'company_size': 'Company size',
                  'roles': 'Buyer titles', 'keywords': 'Buying signals or keywords'}
 
 
-def research(profile, campaign, existing, charge=None):
+def research(profile, campaign, existing, charge=None, check=None):
     brave, hunter = os.getenv('BRAVE_API_KEY'), os.getenv('HUNTER_API_KEY')
     if not hunter:
         raise ValueError('Set HUNTER_API_KEY to run real research.')
@@ -107,7 +107,7 @@ def research(profile, campaign, existing, charge=None):
             sources = [s['uri'] for s in contact.get('sources', []) if s.get('uri')]
             if not re.fullmatch(r'[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+', email) or email in existing or not sources:
                 continue
-            verification = verify_email(email)
+            verification = (check or verify_email)(email)
             if verification == 'valid':
                 name = ' '.join(filter(None, (contact.get('first_name'), contact.get('last_name')))) or email.split('@')[0]
                 found.append(dict(email=email, name=name, company=company.get('organization') or site,
@@ -140,6 +140,9 @@ def send(token, sender, prospect, subject, body, message_id, *, html_body=None, 
     mail.set_content(body)
     if html_body:
         mail.add_alternative(html_body, subtype='html')
+    if isinstance(token,dict):
+        from mail_transport import send as smtp_send
+        return smtp_send(token,mail)
     payload = {'raw': base64.urlsafe_b64encode(mail.as_bytes()).decode()}
     if prospect.get('thread'):
         payload['threadId'] = prospect['thread']

@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import app
 import campaign_setup
+import billing
 import integrations
 import pipeline
 import providers
@@ -83,7 +84,15 @@ CAMPAIGN_FIELDS = {
 }
 IMPORT_FIELDS = schema(name=STRING, company=STRING, role=STRING, email=STRING,
                        source=STRING, email_source=STRING, signal=STRING)
-TOOLS = [
+BILLING_TOOLS = {
+    'get_subscription':'Read the current subscription and plan limits.',
+    'get_credit_balance':'Read shared remaining credits and renewal dates in UTC.',
+    'get_usage_summary':'Read recent credit charges without contact details.',
+    'get_upgrade_link':'Open secure billing in ProsLoop. Does not purchase anything.',
+    'estimate_lead_cost':'Estimate the maximum number of new work emails this request can reveal and charge.',
+}
+TOOLS = [(key, text, schema(count={'type':'integer','minimum':1,'maximum':10}) if key=='estimate_lead_cost' else schema())
+         for key,text in BILLING_TOOLS.items()] + [
     ('get_campaign_setup', 'Read saved campaign setup, specific blockers and the review summary. Does not authorize sending.', schema()),
     ('save_campaign_setup', 'Save explicit setup edits. This overwrites the supplied saved company or campaign fields and replaces the sender or selected prospects when supplied. Read the current revision first and confirm the exact changes with the user. Does not queue email.',
      schema(revision=STRING, changes={'type': 'object', 'properties': {
@@ -91,7 +100,7 @@ TOOLS = [
          'campaign': {'type': 'object', 'properties': CAMPAIGN_FIELDS, 'additionalProperties': False}, 'sender': STRING,
          'prospects': {'type': 'array', 'items': STRING}}, 'additionalProperties': False})),
 
-    ('find_prospects', 'Find and save verified B2B prospects using this workspace’s campaign criteria. Each attempted company uses a monthly research credit.', schema(count={'type':'integer','minimum':1,'maximum':20})),
+    ('find_prospects', 'Find and save verified B2B prospects using this workspace’s campaign criteria. New work emails use shared lead credits and paid checks use verification credits.', schema(count={'type':'integer','minimum':1,'maximum':20})),
     ('import_prospects', 'Save prospects you researched independently. Use only work emails explicitly published at email_source. No Hunter credits are used. Imports are drafts pending deliverability verification and cannot send email.',
      schema(prospects={'type':'array','minItems':1,'maxItems':20,'items':IMPORT_FIELDS})),
     ('get_campaign_criteria', 'Read the saved target market and geography for independent prospect research.', schema()),
@@ -105,7 +114,7 @@ LEADENGINE_TOOLS = [
     ('preview_researched_leads', 'Check ChatGPT-researched contacts against official HTTPS directory pages listing the name, role and work email together. Returns eligible candidate IDs and reasons for exclusions. Ask for selection before import.',
      schema(contacts={'type':'array','minItems':1,'maxItems':10,
                       'items':schema(name=STRING, company=STRING, role=STRING, email=STRING, source=STRING)})),
-    ('preview_public_leads', 'Search public company websites using saved ProsLoop criteria. Show the named leads, exact published work email sources and fit, and ask which to import. Saves only a temporary workspace preview. Never queues or sends mail.',
+    ('preview_public_leads', 'One shared credit per new email revealed, even in preview. Search public company websites using saved ProsLoop criteria. Show the named leads, exact published work email sources and fit, and ask which to import. Saves only a temporary workspace preview. Never queues or sends mail.',
      schema(count={'type':'integer','minimum':1,'maximum':10})),
     ('import_public_lead_drafts', 'After the user selects exact candidates from preview_public_leads or preview_researched_leads, recheck their evidence and import them as drafts pending ProsLoop mailbox verification. Never queues or sends mail.',
      schema(preview_id=STRING, candidate_ids={'type':'array','minItems':1,'maxItems':10,'items':STRING})),
@@ -113,7 +122,7 @@ LEADENGINE_TOOLS = [
 
 
 def available_tools():
-    return TOOLS + LEADENGINE_TOOLS if os.getenv('LOOP_LEADENGINE_ENABLED') == '1' else TOOLS
+    return TOOLS + LEADENGINE_TOOLS if os.getenv('LOOP_LEADENGINE_ENABLED','1') == '1' else TOOLS
 
 
 def leadengine_tool(name, args):
@@ -135,10 +144,12 @@ def leadengine_tool(name, args):
             with app.workspace_lock():
                 state = pipeline.load()
                 snapshot = engine.research_snapshot(state, args['count'])
+                count = billing.begin_search(state, snapshot[2])
+                snapshot = (*snapshot[:2], count, *snapshot[3:])
                 revision = engine.criteria_revision(state)
             matches = engine.discover(snapshot)
             with app.workspace_lock():
-                return engine.save_preview(pipeline.load(), revision, matches, args['count'])
+                return engine.save_preview(pipeline.load(), revision, matches[:count], count)
         with app.workspace_lock():
             state = pipeline.load()
             reviewed = engine.reviewed_rows(state, args['preview_id'], args['candidate_ids'])
@@ -187,6 +198,17 @@ def import_prospects(state, prospects):
 
 def dispatch(name, args):
     state = pipeline.load()
+    if name in BILLING_TOOLS:
+        view = billing.summary(state, name=='get_usage_summary')
+        if name=='get_upgrade_link':
+            return {'url':app.ORIGIN+'/workspace#billing'}
+        if name=='estimate_lead_cost':
+            count = args['count']
+            if type(count) is not int or not 1<=count<=10:
+                raise ValueError('Choose 1 to 10 leads.')
+            return {'maximum':min(count,state['campaign']['count'],view['remaining']['research']),
+                    'available':view['remaining']['research'], 'unit':'new published email revealed'}
+        return view
     if name in {'get_campaign_setup', 'save_campaign_setup'}:
         if name == 'save_campaign_setup':
             campaign_setup.save(state, args)
@@ -216,7 +238,7 @@ def dispatch(name, args):
     if row['demo']:
         raise ValueError('Choose a real prospect in Loop.')
     if name == 'get_sequence_context':
-        return {'company':state['profile'], 'prospect':dict(integrations.prospect_summary(row), email_source=row.get('email_source', '')),
+        return {'context':{k:state.get('onboarding',{}).get(k,'') for k in ('industry','offer','pain')},'company':state['profile'], 'prospect':dict(integrations.prospect_summary(row), email_source=row.get('email_source', '')),
                 'max_followups':state['campaign']['cap']}
     if name == 'save_sequence_draft':
         return integrations.save_draft(state, row, args['subject'], args['initial'], args['followups'])
@@ -387,7 +409,7 @@ class Connector:
             result = {}
         elif method == 'tools/list':
             result = {'tools':[{'name':name,'description':description,'inputSchema':spec,
-                                'annotations':{'readOnlyHint':name in {'list_prospects','get_sequence_context','get_campaign_criteria','get_campaign_setup'},
+                                'annotations':{'readOnlyHint':name in BILLING_TOOLS or name in {'list_prospects','get_sequence_context','get_campaign_criteria','get_campaign_setup'},
                                                'destructiveHint':name=='save_campaign_setup','openWorldHint':name == 'find_prospects' or name in {tool for tool, _, _ in LEADENGINE_TOOLS}},
                                 '_meta':{'securitySchemes':[{'type':'oauth2','scopes':[SCOPE]}]}}
                                for name,description,spec in available_tools()]}
