@@ -845,6 +845,7 @@ function sequenceEditor(p, editable, form) {
     source.setAttribute('aria-label', 'Email HTML source');
     source.setAttribute('aria-describedby', 'email-source-help');
     source.spellcheck = false;
+    source.wrap = 'soft';
     source.readOnly = !editable;
     source.maxLength = 16000;
     const sourceHelp = el('p', 'Use email HTML for headings, paragraphs, links, lists, quotes, and text formatting. Insert personalization into the message text, such as {{first_name}}.', 'hint');
@@ -887,7 +888,11 @@ function sequenceEditor(p, editable, form) {
       sourcePane.hidden = !useSource;
       visual.setAttribute('aria-pressed', String(!useSource));
       html.setAttribute('aria-pressed', String(useSource));
-      if (useSource) source.value = step.source ?? step.html ?? quill.getSemanticHTML();
+      if (useSource) {
+        source.value = step.source ?? formatEmailSource(step.html ?? quill.getSemanticHTML());
+        source.setSelectionRange(0, 0);
+        source.scrollTop = source.scrollLeft = 0;
+      }
     };
     visual.onclick = () => { showMode(false); quill.focus(); };
     html.onclick = () => { showMode(true); source.focus(); };
@@ -1071,6 +1076,11 @@ function signatureContent(mailbox) {
   const content = Array.from(template.content.childNodes);
   if (mailbox.signature_image?.url) content.push(signatureImage(mailbox.signature_image));
   return content;
+}
+
+function formatEmailSource(markup) {
+  // Separate the editor's block tags without adding whitespace within inline text.
+  return markup.replace(/(<\/(?:p|h2|h3|blockquote|ul|ol|li)>)[ \t]*(?=<(?:p|h2|h3|blockquote|ul|ol|li)(?=[\s>]))/gi, '$1\n');
 }
 
 function plainEmailMarkup(message) {

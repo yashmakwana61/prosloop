@@ -1,4 +1,5 @@
 """Exercise the sequence workspace against a disposable local database."""
+import html
 import os
 import sys
 import tempfile
@@ -22,7 +23,7 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     pipeline.add(state, [dict(name='Ada Example', email='ada@example.org', company='Example',
                               role='Founder', signal='', source='https://example.org', demo=False)])
     lead = state['prospects'][0]
-    lead.update(subject='A question for {{company}}', draft='Hello {{first_name}}',
+    lead.update(subject='A question for {{company}}', draft='Hello {{first_name}}\nNext paragraph',
                 followups=['Quick follow-up'], followup_delays=[3])
     pipeline.connect_mailbox(state,'test@example.org',{'access_token':'fixture'})
     pipeline.save(state)
@@ -51,6 +52,17 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     page.get_by_text('Mailbox saved.', exact=True).wait_for()
     page.goto(app.ORIGIN + '/#lead/' + lead['id'])
     composer = page.locator('#lead-compose-panel')
+    composer.get_by_role('button', name='HTML source', exact=True).click()
+    source = composer.get_by_role('textbox', name='Email HTML source')
+    actual = html.unescape(source.input_value()).replace('\xa0', ' ')
+    assert actual.splitlines() == ['<p>Hello {{first_name}}</p>', '<p>Next paragraph</p>'], actual
+    assert source.get_attribute('wrap') == 'soft'
+    edited_html = '<p>Hello {{first_name}}</p>\n\n<p>Next paragraph</p>'
+    source.fill(edited_html)
+    composer.get_by_role('button', name='Visual editor', exact=True).click()
+    composer.get_by_role('button', name='HTML source', exact=True).click()
+    assert source.input_value() == edited_html
+    composer.get_by_role('button', name='Visual editor', exact=True).click()
     composer.get_by_role('textbox', name='Subject').fill('Hello from {{company}}')
     composer.get_by_role('button', name='Preview email').click()
     dialog = page.get_by_role('dialog')
