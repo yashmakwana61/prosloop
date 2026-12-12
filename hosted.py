@@ -47,12 +47,12 @@ def landing_page():
 def auth_page(title, body, description=''):
     title = html.escape(title)
     intro = f'<p class="entry-description">{html.escape(description)}</p>' if description else ''
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/brand/prosloop-mark.png">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             '<meta name="referrer" content="same-origin">'
             f'<title>{title} | ProsLoop</title><script src="/theme.js"></script><link rel="stylesheet" href="/style.css"></head>'
             '<body class="auth-entry"><div class="entry-shell"><div class="entry-left">'
-            '<header class="entry-header"><a class="brand" href="/"><span class="mark" aria-hidden="true">↗</span>ProsLoop</a>'
+            '<header class="entry-header"><a class="brand" href="/"><img class="brand-logo brand-logo-light" src="/brand/prosloop-light.png" alt="ProsLoop"><img class="brand-logo brand-logo-dark" src="/brand/prosloop-dark.png" alt="ProsLoop"></a>'
             '<a class="entry-home" href="/">← Home</a></header>'
             f'<main class="entry-content"><h1>{title}</h1>{intro}{body}</main>'
             '<footer class="entry-footer"><span>By PreciseFect</span><nav aria-label="Legal">'
@@ -375,7 +375,7 @@ class Hosted(app.Handler):
             if not self.cookie_value('__Host-loop-session'):
                 return self.respond(200, login_page(), 'text/html; charset=utf-8')
             return self.private(super().do_GET)
-        if url.path in {'/welcome', '/app.js', '/workspace.js', '/theme.js', '/style.css', '/google-g.png',
+        if url.path in app.BRAND_ASSETS or url.path in {'/welcome', '/app.js', '/workspace.js', '/theme.js', '/style.css', '/google-g.png',
                         '/vendor/quill.js', '/vendor/quill.snow.css'}:
             return super().do_GET()
         return self.private(super().do_GET)
