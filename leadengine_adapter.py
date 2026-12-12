@@ -52,11 +52,18 @@ def search_public(query, n):
     import certifi
     from ddgs import DDGS
     from ddgs.exceptions import DDGSException
-    search = DDGS(timeout=6, verify=certifi.where())
-    try:
-        rows = search.text(query, max_results=n, backend='bing')
-    except DDGSException:
-        rows = search.text(query, max_results=n, backend='duckduckgo')
+    search = DDGS(timeout=4, verify=certifi.where())
+    rows = []
+    failures = 0
+    for backend in ('bing','duckduckgo'):
+        try:
+            rows = search.text(query,max_results=n,backend=backend)
+        except DDGSException:
+            failures += 1
+        if rows:
+            break
+    if failures == 2:
+        raise ValueError('Public search backends are unavailable.')
     return [{'url': x['href'], 'title': x.get('title') or '', 'snippet': x.get('body') or ''}
             for x in rows if isinstance(x.get('href'), str) and x['href'].startswith(('http://', 'https://'))]
 
@@ -65,8 +72,12 @@ class PublicSearch:
     def __init__(self):
         self.failures = 0
         self.last = 0
+        self.deadline = time.monotonic() + 25
 
     def search(self, query, n=10):
+        if time.monotonic() >= self.deadline:
+            self.failures += 1
+            return []
         delay = max(0, self.last + 1 - time.monotonic())
         if delay:
             time.sleep(delay)
@@ -87,12 +98,21 @@ def matches_identity(email, name):
     return bool(enrich.detect_pattern(local, name)) and first != last
 
 
+def role_matches(actual, target):
+    def words(value):
+        value = re.sub(r'\binformation technology\b', 'it', value.casefold())
+        value = re.sub(r'\bchief information officer\b', 'cio', value)
+        return {word.rstrip('s') for word in re.findall(r'[a-z0-9]+',value)
+                if word not in {'of','the'}}
+    wanted = words(target)
+    return bool(wanted and wanted.issubset(words(actual)))
+
+
 def candidates_from_company(company, target_titles):
     domain = util.reg_domain(company['url'])
     people = {p['name'].casefold(): p for p in company['people']
               if p.get('name') and p.get('title') and (not target_titles or any(
-                  re.search(r'(?<!\w)' + re.escape(title.casefold()) + r'(?!\w)', p['title'].casefold())
-                  for title in target_titles))}
+                  role_matches(p['title'], title) for title in target_titles))}
     by_email = {}
     for item in company['emails']:
         email = item['email'].lower()
@@ -117,23 +137,25 @@ def discover(snapshot, fetcher=None, searcher=None):
     configured_titles = [x.strip() for x in campaign.get('roles', '').split(',') if x.strip()][:6]
     industry = [x.strip() for x in campaign.get('industry', '').split(',') if x.strip()][:4]
     keywords = [campaign[key] for key in ('keywords', 'company_size') if campaign.get(key)]
-    icp = ICP(industries=industry or [profile['market']], keywords=keywords, geographies=[campaign['geo']],
+    regions = [part.strip() for part in re.split(r',|;|\n|\band\b', campaign['geo'], flags=re.I) if part.strip()]
+    regions = regions[:7] or [campaign['geo']]
+    icp = ICP(industries=industry or [profile['market']], keywords=keywords, geographies=regions,
               titles=configured_titles, exclude_domains=[util.reg_domain(profile['website']),*[d.strip().lower() for d in campaign.get('exclude','').split(',') if d.strip()]])
-    settings = Settings(max_companies=min(count * 2, 10), max_queries=3, results_per_query=6, max_pages=4,
+    settings = Settings(max_companies=min(count * 2 + 2, 14), max_queries=max(4,len(regions)), results_per_query=7, max_pages=4,
                         follow_directories=False, enrich_search=False, check_mx=False, smtp_verify=False)
     searcher = searcher or PublicSearch()
-    base_query = ' '.join([*icp.industries[:1], campaign['geo'], *keywords, 'company contact'])
+    base_query = ' '.join([*icp.industries[:1], regions[0], *keywords, 'company contact'])
     queries = build_queries(icp, max_queries=settings.max_queries, extra=[base_query])
     education = re.search(r'\b(schools?|colleges?|universit(?:y|ies))\b', profile['market'], re.I)
     if education:
-        regions = [s.strip() for s in re.split(r',|;|\band\b', campaign['geo'], flags=re.I) if s.strip()]
-        roles = configured_titles or ['Chief Information Officer', 'Director IT', 'Principal']
+        roles = configured_titles or ['Chief Information Officer', 'Director of IT', 'Principal', 'IT Administrator']
         queries = []
         for i in range(settings.max_queries):
+            region = regions[i % len(regions)]
             role = roles[i % len(roles)]
-            institution = 'school' if 'principal' in role.casefold() else 'university'
-            queries.append(f'{regions[i % len(regions)]} {institution} "{role}" staff email contact')
-        configured_titles = configured_titles or ['Chief Information Officer', 'Director', 'Principal', 'Head of IT', 'CIO']
+            institution = 'school' if any(word in role.lower() for word in ('principal','school')) else ('university' if i % 2 == 0 else 'college')
+            queries.append(f'{region} {institution} staff directory email {role}')
+        configured_titles = configured_titles or [*roles, 'Director', 'Head of IT', 'CIO']
     companies, _ = collect_candidates(queries, searcher, icp, settings, fetcher)
     if education:
         # Revisit previously checked staff directories only within the current target region.
@@ -152,7 +174,7 @@ def discover(snapshot, fetcher=None, searcher=None):
                                          title=institution, known_name=institution, hits=4, rank=1)
     if not companies and getattr(searcher, 'failures', 0) == len(queries):
         raise ValueError('Public search is unavailable. Try again later.')
-    fetcher = fetcher or PublicFetcher()
+    fetcher = fetcher or PublicFetcher(seconds=27)
     rows = []
     for candidate in sorted(companies.values(), key=lambda c: (-c['hits'], -c['rank']))[:settings.max_companies]:
         if candidate.get('known_name'):

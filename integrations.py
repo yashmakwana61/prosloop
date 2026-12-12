@@ -10,29 +10,6 @@ import pipeline
 import providers
 
 
-def find(state, count=None):
-    campaign_setup.profile_values(state['profile'])
-    campaign_setup.campaign_values(state['campaign'])
-    campaign = dict(state['campaign'])
-    if count is not None:
-        if type(count) is not int or not 1 <= count <= 20:
-            raise ValueError('Prospect count must be between 1 and 20.')
-        campaign['count'] = min(campaign['count'], count)
-    campaign['count'] = billing.begin_search(state, campaign['count'])
-    def verify(address):
-        billing.allowance(state,'verification')
-        result = providers.verify_email(address)
-        billing.spend(state,'verification')
-        return result
-    existing = {p['email'] for p in state['prospects']}
-    found = providers.research(state['profile'], campaign, existing, charge=lambda: None, check=verify)
-    def persist(db, selected):
-        pipeline.add(state, selected)
-        pipeline.save(state,transaction=db)
-    found, _ = billing.reveal(state,found,persist=persist)
-    return [prospect_summary(row) for row in found]
-
-
 def prospect_summary(row):
     return {key: row.get(key) for key in ('id', 'name', 'company', 'role', 'signal', 'source', 'status', 'verification')}
 
