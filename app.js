@@ -9,6 +9,7 @@ let state;
 let busy = false;
 let selectedId = null;
 let leadStep = 0;
+let leadView;
 let mailboxViewVersion = '';
 let pipelineFilter = 'all';
 let visibleLeadIds = [];
@@ -45,6 +46,7 @@ function screen() {
   if (state && destination === 'company/mailboxes') $('#mailbox-panel').focus();
   if (state && selectedId && selectedId !== previous) {
     leadStep = 0;
+    leadView = undefined;
     renderLead();
     $('#detail-title').focus();
   } else if (!selectedId && previous) {
@@ -423,7 +425,7 @@ $('#review-sending').addEventListener('click', event => {
   const draft = state?.prospects.find(p => p.status === 'Draft');
   if (!draft) return;
   selectProspect(draft.id);
-  if (selectedId === draft.id) $('#send-review')?.focus();
+  if (selectedId === draft.id) $('#lead-review-tab')?.click();
 });
 
 function selectProspect(id) {
@@ -500,6 +502,7 @@ function renderLead() {
   const prospect = state.prospects.find(row => row.id === selectedId);
   renderLeadNavigation();
   $('#detail-title').textContent = prospect?.name || 'Lead unavailable';
+  $('#detail-subtitle').textContent = [prospect?.role, prospect?.company].filter(Boolean).join(' · ');
   $('#detail-content').replaceChildren(prospect ? prospectDetail(prospect) : el('p', 'This lead is unavailable in your workspace.'));
 }
 
@@ -778,12 +781,16 @@ function sequenceEditor(p, editable, form) {
   editor.append(rail, composer);
   const fields = {first_name:p.name.trim().split(/\s+/)[0], full_name:p.name, company:p.company,
     role:p.role, booking_link:state.profile.booking};
-  const dirty = () => { form.dataset.edited = ''; };
+  const dirty = () => {
+    form.dataset.edited = '';
+    form.dispatchEvent(new Event('draftchange'));
+  };
   const labelFor = index => index ? 'Follow-up ' + index : 'Initial email';
   const payload = () => ({id:p.id, subject, draft:steps[0].body, followups:steps.slice(1).map(step => step.body),
     delays:steps.slice(1).map(step => step.delay), html_bodies:steps.map(step => step.html ?? plainEmailMarkup(step.body)),
     signature_enabled:steps.map(step => step.signature), expected_sender:expectedSender});
 
+  let openPreview;
   function redraw() {
     leadStep = Math.min(leadStep, steps.length - 1);
     const step = steps[leadStep];
@@ -797,6 +804,18 @@ function sequenceEditor(p, editable, form) {
       select.onclick = () => { leadStep = position; redraw(); rail.children[position + 1].focus(); };
       rail.append(select);
     });
+    const mobileSteps = el('select', undefined, 'sequence-mobile-steps');
+    mobileSteps.setAttribute('aria-label', 'Sequence step');
+    steps.forEach((entry, position) => {
+      const timing = position ? ' · Wait ' + entry.delay + ' days' : '';
+      mobileSteps.add(new Option(labelFor(position) + timing, position, false, position === index));
+    });
+    mobileSteps.onchange = () => {
+      leadStep = Number(mobileSteps.value);
+      redraw();
+      rail.querySelector('.sequence-mobile-steps').focus();
+    };
+    rail.append(mobileSteps);
     if (editable) {
       const add = el('button', '+ Add follow-up', 'secondary sequence-add');
       add.type = 'button';
@@ -946,7 +965,7 @@ function sequenceEditor(p, editable, form) {
         button.onclick = () => { quill.history[method](); quill.focus(); };
         historyTools.append(button);
       }
-      visualPane.append(historyTools);
+      tools.append(historyTools);
       const insert = el('select');
       insert.setAttribute('aria-label', 'Insert personalization');
       insert.append(new Option('Insert personalization', ''));
@@ -977,30 +996,34 @@ function sequenceEditor(p, editable, form) {
       composer.append(tools);
       const signature = el('input');
       signature.type = 'checkbox'; signature.checked = step.signature;
-      signature.onchange = () => { step.signature = signature.checked; updatePreview(); };
+      signature.onchange = () => { step.signature = signature.checked; dirty(); updatePreview(); };
       const signatureLabel = el('label', 'Include mailbox signature', 'mailbox-choice');
       signatureLabel.prepend(signature);
       composer.append(signatureLabel);
     }
-    const preview = el('details', undefined, 'sequence-preview');
-    preview.open = true;
+    const preview = el('div', undefined, 'sequence-preview');
     const previewSubject = el('strong');
     const previewText = el('div', undefined, 'email-preview-body ql-editor');
     const warnings = el('p', '', 'hint');
-    preview.append(el('summary', 'Preview email'), el('p', 'From: ' + senderLabel(p, mailbox), 'hint'),
+    preview.append(el('p', 'From: ' + senderLabel(p, mailbox), 'hint'),
       el('p', 'To: ' + p.email, 'hint'), previewSubject, previewText, warnings);
-    if (editable && mailbox?.connected && !mailbox.paused) {
-      const test = el('button', 'Send test to my mailbox', 'secondary');
-      test.type = 'button';
-      test.title = 'Send only to ' + mailbox.email;
-      test.onclick = () => {
-        if (!window.confirm(`Send a test of this step to ${mailbox.email}?`)) return;
-        action('test-send', {id:p.id, mailbox:mailbox.id, subject, draft:step.body,
-          html_bodies:[step.html ?? plainEmailMarkup(step.body)], signature_enabled:[step.signature]}, 'Test email sent.');
-      };
-      preview.append(test);
-    }
-    composer.append(preview);
+    const previewButton = el('button', 'Preview email', 'secondary');
+    previewButton.type = 'button';
+    heading.append(previewButton);
+    openPreview = () => {
+      const {body, note, button, dialog} = workflow(labelFor(index) + ' preview');
+      dialog.classList.add('lead-preview-dialog');
+      body.append(preview.cloneNode(true));
+      if (editable && mailbox?.connected && !mailbox.paused) {
+        button('Send test to my mailbox', async () => {
+          if (!window.confirm('Send a test of this step to ' + mailbox.email + '?')) return;
+          const sent = await action('test-send', {id:p.id, mailbox:mailbox.id, subject, draft:step.body,
+            html_bodies:[step.html ?? plainEmailMarkup(step.body)], signature_enabled:[step.signature]}, 'Test email sent.');
+          note.textContent = sent ? 'Test sent to ' + mailbox.email + '.' : $('#notice').textContent;
+        }).className = 'secondary';
+      }
+    };
+    previewButton.onclick = openPreview;
     function updatePreview() {
       const missing = new Set();
       const resolve = (value, body = false) => value.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (token, key) => {
@@ -1041,7 +1064,12 @@ function sequenceEditor(p, editable, form) {
   }
 
   redraw();
-  return {editor, payload};
+  return {editor, payload, previewStep(index) {
+    if (!steps[index]) return;
+    leadStep = index;
+    redraw();
+    openPreview();
+  }};
 }
 
 function leadMailbox(prospect) {
@@ -1071,13 +1099,58 @@ function plainEmailMarkup(message) {
 }
 
 function prospectDetail(p) {
-  const layout = el('div', undefined, 'lead-layout');
-  const node = el('aside', undefined, 'panel lead-context');
-  const workspace = el('div', undefined, 'panel lead-sequence');
-  layout.append(workspace, node);
+  const layout = el('div', undefined, 'lead-workspace');
+  const tabs = el('nav', undefined, 'lead-tabs');
+  tabs.setAttribute('aria-label','Lead views');
+  const workspace = el('section', undefined, 'lead-compose');
+  const review = el('section', undefined, 'panel send-review');
+  review.id = 'send-review';
+  review.tabIndex = -1;
+  const activity = el('section', undefined, 'panel prospect-activity');
+  const editable = p.status === 'Draft';
+  const views = new Map();
+  for (const [key, label, panel] of [
+    ['compose', editable ? 'Compose' : 'Sequence', workspace],
+    ...(editable ? [['review', 'Review & authorize', review]] : []),
+    ['activity', 'Activity', activity]
+  ]) {
+    const button = el('button', label, 'secondary');
+    button.type = 'button';
+    button.id = 'lead-' + key + '-tab';
+    panel.id ||= 'lead-' + key + '-panel';
+    panel.setAttribute('aria-labelledby', button.id);
+    button.setAttribute('aria-controls',panel.id);
+    button.onclick = () => activate(key, true);
+    views.set(key,{button,panel});
+    tabs.append(button);
+  }
+  function activate(key, focus = false) {
+    leadView = views.has(key) ? key : 'activity';
+    for (const [name,{button,panel}] of views) {
+      panel.hidden = name !== leadView;
+      button.setAttribute('aria-pressed', String(name === leadView));
+    }
+    if (leadView === 'review') updateReview();
+    if (focus) views.get(leadView).button.focus();
+  }
+  const toolbar = el('div', undefined, 'lead-workspace-bar');
+  const primary = el('div', undefined, 'actions lead-primary');
+  toolbar.append(tabs, primary);
+  const shell = el('div', undefined, 'lead-workspace-body');
+  const details = el('details', undefined, 'lead-prospect');
+  const toggle = el('summary', 'Prospect details');
+  const node = el('div', undefined, 'lead-context');
+  details.append(toggle, node);
+  shell.append(workspace, ...(editable ? [review] : []), activity, details);
+  layout.append(toolbar, shell);
   node.append(el('h2', 'Prospect'), el('span', p.status, 'pill ' + statusClass(p.status)),
     el('p', [p.role, p.company].filter(Boolean).join(' · ')), el('p', p.email));
   if (p.signal) node.append(el('p',p.signal));
+  if (p.bouncer_check) node.append(el('p', 'Bouncer check · ' + p.bouncer_check, 'hint'));
+  else if (p.mailbox_check) {
+    const labels = {likely_deliverable:'Likely deliverable',invalid:'Invalid',catch_all:'Catch-all',unknown:'Unknown'};
+    node.append(el('p','In-house check · ' + (labels[p.mailbox_check] || 'Unknown'),'hint'));
+  }
   for (const [name, raw] of [['Company research',p.source],['Email source',p.email_source]]) {
     if (!raw) continue;
     let url;
@@ -1086,8 +1159,7 @@ function prospectDetail(p) {
     const link = el('a',name); link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
     const line = el('p'); line.append(link); node.append(line);
   }
-  const activity = el('section', undefined, 'prospect-activity');
-  activity.append(el('h3', 'Activity'));
+  activity.append(el('h2', 'Activity'));
   const events = el('ul');
   if (p.sent) events.append(el('li', p.sent + (p.sent === 1 ? ' email sent' : ' emails sent')));
   if (p.due) events.append(el('li', 'Next send: ' + new Date(p.due * 1000).toLocaleString()));
@@ -1118,94 +1190,126 @@ function prospectDetail(p) {
       }
     }
   }
-  node.append(activity);
   const form = el('form');
-  form.addEventListener('input', () => form.dataset.edited = '');
-  const editable = p.status === 'Draft';
+  form.addEventListener('submit', event => event.preventDefault());
+  form.addEventListener('input', () => {
+    form.dataset.edited = '';
+    form.dispatchEvent(new Event('draftchange'));
+  });
+  const status = el('span', p.status, 'pill ' + statusClass(p.status));
+  const verification = el('span', p.demo ? 'Sample lead' :
+    p.verification === 'valid' ? 'Email verified' : 'Email verification pending', 'hint');
+  primary.append(status, verification);
+  let updateReview = () => {};
   if (editable || p.subject) {
-    workspace.append(el('h2', 'Email sequence'));
-    const {editor, payload} = sequenceEditor(p, editable, form);
+    const {editor, payload, previewStep} = sequenceEditor(p, editable, form);
     form.append(editor);
-    if (editable) {
-      const save = el('button', 'Save draft', 'secondary');
-      save.type = 'button';
-      save.onclick = () => action('draft', payload(), 'Draft saved.');
-      form.append(save);
-      const credits = state.integrations;
-      if (credits) {
-        if (credits.plan.ai) {
-          const generate = el('button', 'Draft sequence with AI', 'secondary');
-          generate.type = 'button';
-          generate.disabled = !credits.ai_configured || credits.usage.ai >= credits.plan.ai;
-          generate.onclick = () => {
-            if (form.dataset.edited === undefined || window.confirm('Replace the current draft with a new AI draft?')) {
-              action('ai-draft', {id:p.id}, 'AI draft saved for review.');
-            }
-          };
-          form.append(generate, el('p', (credits.plan.ai - credits.usage.ai) + ' AI drafts left this month.', 'hint'));
-        } else {
-          form.append(el('p', 'Use the Claude or ChatGPT connector to save a draft, or edit it here. Review your plan in Billing.', 'hint'));
-        }
-      }
-      if (!p.demo && p.verification !== 'valid') {
-        const detail = p.verification && p.verification !== 'source' ? 'Last verification: ' + p.verification + '.' : 'Published by the institution. Mailbox deliverability is pending.';
-        form.append(el('p', detail, 'hint'));
-        if (p.mailbox_check && !p.bouncer_check) {
-          const labels = {likely_deliverable:'Likely deliverable', invalid:'Invalid', catch_all:'Catch-all', unknown:'Unknown'};
-          form.append(el('p', 'In-house check: ' + (labels[p.mailbox_check] || 'Unknown') + '. Live sending still requires separate verification.', 'hint'));
-        }
-        if (state.verify) {
-          const verify = el('button', 'Verify mailbox', 'secondary');
-          verify.type = 'button';
-          verify.onclick = () => {
-            if (form.hasAttribute('data-edited')) {
-              $('#notice').textContent = 'Save your draft changes before verifying the mailbox.';
-              return;
-            }
-            action('verify', {id:p.id}, 'Verification result recorded.');
-          };
-          form.append(verify);
-        }
-      }
-      if (p.bouncer_check) {
-        const labels = {deliverable:'Deliverable', undeliverable:'Undeliverable', risky:'Risky', unknown:'Unknown', unavailable:'Unavailable'};
-        form.append(el('p', 'Bouncer check: ' + (labels[p.bouncer_check] || 'Unknown') + '.', 'hint'));
-      }
-      const review = el('section', undefined, 'send-review');
-      review.id = 'send-review';
-      review.tabIndex = -1;
-      const {daily, cap} = state.campaign;
-      const mailbox = leadMailbox(p);
-      const blocked = !p.demo && (!state.live ? 'This workspace is in draft mode.' :
-        !state.next_sender ? 'Choose an available mailbox in Campaign to send this sequence.' :
-        p.verification !== 'valid' ? 'Verify this mailbox before sending.' : '');
-      review.append(el('h3', 'Review sending'), el('p', 'To: ' + p.email),
-        el('p', p.demo ? 'Sample sequence · simulated sending' : 'From: ' + senderLabel(p, mailbox)),
-        el('p', `${daily} emails per day · ${cap} follow-up${Number(cap) === 1 ? '' : 's'} max`, 'hint'));
-      if (blocked) {
-        const reason = el('p', blocked);
-        if (state.live && !state.next_sender) {
-          const fix = el('a', ' Open Campaign');
-          fix.href = '#campaign';
-          reason.append(fix);
-        }
-        review.append(reason);
-      }
-      const button = el('button',p.demo ? 'Queue simulated sequence' : 'Authorize sending');
-      button.disabled = Boolean(blocked);
-      review.append(button);
-      const setupLink = el('a', 'Back to setup drafts', 'text-link');
-      setupLink.href = '#setup/prospects';
-      review.append(setupLink);
-      form.append(review);
-      form.addEventListener('submit',e => {
-        e.preventDefault();
-        action('queue', payload(), 'Sequence queued.');
-      });
-    }
     workspace.append(form);
+    if (editable) {
+      const saveStatus = el('span', 'Saved', 'hint lead-save-status');
+      saveStatus.setAttribute('role', 'status');
+      const save = el('button', 'Save draft');
+      save.type = 'button';
+      save.onclick = async () => {
+        if (busy) return;
+        save.disabled = true;
+        form.inert = true;
+        saveStatus.textContent = 'Saving…';
+        try {
+          if (!await action('draft', payload(), 'Draft saved.')) saveStatus.textContent = 'Save failed · changes kept';
+        } finally { save.disabled = false; form.inert = false; }
+      };
+      primary.append(saveStatus, save);
+      const credits = state.integrations;
+      if (credits?.plan.ai) {
+        const generate = el('button', 'Draft with AI', 'secondary');
+        generate.type = 'button';
+        const remaining = credits.plan.ai - credits.usage.ai;
+        generate.disabled = !credits.ai_configured || remaining <= 0;
+        generate.title = !credits.ai_configured ? 'AI drafting is not configured' : remaining + ' AI drafts remaining this month';
+        generate.onclick = () => {
+          if (!form.hasAttribute('data-edited') || window.confirm('Replace the current draft with a new AI draft?')) {
+            action('ai-draft', {id:p.id}, 'AI draft saved.');
+          }
+        };
+        primary.insertBefore(generate, save);
+      }
+
+      const list = el('ol', undefined, 'lead-review-steps');
+      const blockers = el('div', undefined, 'lead-review-blockers');
+      blockers.setAttribute('aria-live','polite');
+      const button = el('button', p.demo ? 'Queue simulated sequence' : 'Authorize sending');
+      button.type = 'button';
+      const mailbox = leadMailbox(p);
+      const {daily, cap} = state.campaign;
+      const summary = el('dl', undefined, 'lead-review-summary');
+      for (const [key,value] of [['Recipient',p.email],['Sender',p.demo ? 'Simulated' : senderLabel(p,mailbox)],
+        ['Daily limit',daily + ' emails'],['Follow-up cap',String(cap)]]) {
+        const row = el('div');
+        row.append(el('dt',key),el('dd',value));
+        summary.append(row);
+      }
+      review.append(el('h2','Review sending'),summary,el('h3','Sequence'),list,blockers,
+        el('p',p.demo ? 'Queue these steps for the demo scheduler.' :
+          'Authorization queues the initial email for the scheduler. Follow-ups use the delays shown above.', 'hint'),button);
+      function blocker(message, fix) {
+        const row = el('div');
+        row.append(el('p', message));
+        if (fix) row.append(fix);
+        blockers.append(row);
+      }
+      updateReview = () => {
+        const draft = payload();
+        list.replaceChildren();
+        blockers.replaceChildren();
+        for (const [index,body] of [draft.draft,...draft.followups].entries()) {
+          const row = el('li');
+          const step = el('div');
+          step.append(el('strong',index ? 'Follow-up ' + index : 'Initial email'),
+            el('small',index ? 'Wait ' + draft.delays[index - 1] + ' days' : 'On authorization'));
+          const preview = el('button','Preview','secondary');
+          preview.type = 'button';
+          preview.setAttribute('aria-label','Preview ' + (index ? 'follow-up ' + index : 'initial email'));
+          preview.onclick = () => previewStep(index);
+          preview.disabled = !body.trim();
+          row.append(step,preview);
+          list.append(row);
+        }
+        if (form.hasAttribute('data-edited')) blocker('Save draft changes before authorizing.');
+        if (!draft.subject.trim() || [draft.draft,...draft.followups].some(body => !body.trim())) {
+          const edit = el('button','Open composer','secondary');
+          edit.type = 'button'; edit.onclick = () => activate('compose',true);
+          blocker('Complete the subject and message for each step.', edit);
+        }
+        if (draft.followups.length > Number(cap)) blocker('Reduce the number of follow-ups to fit the campaign cap.');
+        if (!p.demo && !state.live) blocker('This workspace is in draft mode.');
+        if (!p.demo && !state.next_sender) {
+          const link = el('a','Manage mailboxes'); link.href = '#company/mailboxes';
+          blocker('Choose an available sender for this campaign.',link);
+        }
+        if (!p.demo && p.verification !== 'valid') {
+          const check = el('button','Verify mailbox','secondary');
+          check.type = 'button';
+          check.disabled = !state.verify || form.hasAttribute('data-edited');
+          check.onclick = () => action('verify', {id:p.id}, 'Verification result recorded.');
+          blocker(state.verify ? 'Recipient mailbox verification is required.' : 'Mailbox verification is unavailable.', check);
+        }
+        button.disabled = Boolean(blockers.childElementCount);
+      };
+      form.addEventListener('draftchange', () => {
+        saveStatus.textContent = 'Unsaved changes';
+        if (leadView === 'review') updateReview();
+      });
+      button.onclick = () => {
+        updateReview();
+        if (button.disabled || busy) return;
+        const fields = ['subject','draft','followup','followups','followup_delays','html_bodies','signature_enabled'];
+        const reviewedDraft = Object.fromEntries(fields.map(key => [key, p[key] ?? null]));
+        action('queue', {...payload(), reviewed_setup:state.setup.revision, reviewed_draft:reviewedDraft}, 'Sequence queued.');
+      };
+    }
   } else {
-    workspace.append(el('h2', 'Email sequence'), el('p', 'No sequence is available for this lead.'));
+    workspace.append(el('p', 'No sequence is available for this lead.'));
   }
   const end = ['Opted out','Rejected','Bounced','Meeting booked'];
   if (!end.includes(p.status)) {
@@ -1220,16 +1324,17 @@ function prospectDetail(p) {
       }
       action('stop',{id:p.id,category:select.value},'Outcome recorded.');
     };
-    outcomes.append(select,apply); node.append(outcomes);
+    outcomes.append(select,apply); activity.append(outcomes);
     if (p.demo && p.sent) {
       const reply = el('input'); reply.placeholder = 'e.g. Please remove me'; reply.setAttribute('aria-label','Sample reply');
       const simulate = el('button','Classify sample reply','secondary');
       simulate.onclick = () => action('reply',{id:p.id,reply:reply.value},'Sample reply classified.');
       const sample = el('div', undefined, 'sample-reply');
       sample.append(reply, simulate);
-      node.append(sample);
+      activity.append(sample);
     }
   }
+  activate(editable ? leadView || 'compose' : leadView === 'compose' ? 'compose' : 'activity');
   return layout;
 }
 let setupDestination = 'setup';
