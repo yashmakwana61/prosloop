@@ -15,6 +15,7 @@ from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
 import providers
+import email_styles
 import billing
 import mail_transport
 
@@ -246,7 +247,7 @@ def signature_image_values(image):
 def signature_settings(mailbox, changes):
     text = signature_values(changes.get('signature', mailbox.get('signature', '')))
     html_body = changes.get('signature_html', mailbox.get('signature_html', ''))
-    markup = clean_email_bodies([html_body], 1)[0]
+    markup = clean_email_bodies([html_body], 1, inline_styles=True)[0]
     if not text and markup and 'signature_html' in changes and 'signature' not in changes:
         raise ValueError('Add a plain-text signature fallback with the HTML.')
     image = (signature_image_values(changes['signature_image']) if 'signature_image' in changes
@@ -262,7 +263,7 @@ def signature_image_html(image):
 
 
 class EmailMarkup(HTMLParser):
-    tags = {'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'a', 'ul', 'ol', 'li', 'blockquote', 'h2', 'h3'}
+    tags = {'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'a', 'ul', 'ol', 'li', 'blockquote', 'h2', 'h3', 'div', 'span', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th'}
 
     def __init__(self, render_text: Callable[[str], str], allow_signature_images=False):
         super().__init__()
@@ -270,8 +271,18 @@ class EmailMarkup(HTMLParser):
         self.allow_signature_images = allow_signature_images
         self.parts = []
         self.open_tags = []
+        self.style_source = None
+        self.ignored = None
 
     def handle_starttag(self, tag, attrs):
+        if self.ignored or self.style_source is not None:
+            return
+        if tag in {'script','iframe','object','svg','template'}:
+            self.ignored = tag
+            return
+        if tag == 'style':
+            self.style_source = []
+            return
         if tag == 'img' and self.allow_signature_images:
             attributes = dict(attrs)
             self.parts.append(signature_image_html(signature_image_values({
@@ -282,19 +293,42 @@ class EmailMarkup(HTMLParser):
         if tag == 'br':
             self.parts.append('<br>')
             return
+        values = dict(attrs)
         attributes = ''
+        for key in ('class', 'id'):
+            value = values.get(key) or ''
+            if value and len(value) <= 160 and re.fullmatch(r'[a-zA-Z0-9_ -]+', value):
+                attributes += f' {key}="{escape(value, quote=True)}"'
+        inline = email_styles.declaration_text(email_styles.declarations(values.get('style') or ''))
+        if inline:
+            attributes += f' style="{escape(inline, quote=True)}"'
+        for key in ('colspan', 'rowspan'):
+            value = values.get(key) or ''
+            if tag in {'td','th'} and value.isascii() and value.isdigit() and 0 < int(value) <= 20:
+                attributes += f' {key}="{int(value)}"'
         if tag == 'a':
             href = dict(attrs).get('href', '') or ''
             try:
                 link = urlsplit(href)
                 if (link.scheme in {'http', 'https'} and link.hostname) or (link.scheme == 'mailto' and link.path):
-                    attributes = f' href="{escape(href, quote=True)}"'
+                    attributes += f' href="{escape(href, quote=True)}"'
             except ValueError:
                 pass
         self.open_tags.append(tag)
         self.parts.append(f'<{tag}{attributes}>')
 
     def handle_endtag(self, tag):
+        if self.ignored:
+            if tag == self.ignored:
+                self.ignored = None
+            return
+        if self.style_source is not None:
+            if tag == 'style':
+                rules = email_styles.stylesheet(''.join(self.style_source))
+                if rules:
+                    self.parts.append(f'<style>{rules}</style>')
+                self.style_source = None
+            return
         if tag in self.open_tags:
             while self.open_tags:
                 current = self.open_tags.pop()
@@ -303,7 +337,10 @@ class EmailMarkup(HTMLParser):
                     break
 
     def handle_data(self, data):
-        self.parts.append(escape(self.render_text(data), quote=False))
+        if self.style_source is not None:
+            self.style_source.append(data)
+        elif not self.ignored:
+            self.parts.append(escape(self.render_text(data), quote=False))
 
     def output(self):
         self.close()
@@ -311,7 +348,7 @@ class EmailMarkup(HTMLParser):
         return ''.join(self.parts)
 
 
-def clean_email_bodies(bodies, count, render_text=lambda value: value, *, allow_signature_images=False):
+def clean_email_bodies(bodies, count, render_text=lambda value: value, *, allow_signature_images=False, inline_styles=False):
     if bodies is None:
         return None
     if not isinstance(bodies, list) or len(bodies) != count or any(
@@ -321,7 +358,8 @@ def clean_email_bodies(bodies, count, render_text=lambda value: value, *, allow_
     for body in bodies:
         parser = EmailMarkup(render_text, allow_signature_images)
         parser.feed(body)
-        result.append(parser.output())
+        cleaned = parser.output()
+        result.append(email_styles.inline(cleaned) if inline_styles else cleaned)
     return result
 
 
@@ -397,7 +435,7 @@ def queue(state, p, data, live, now, *, sender_override=None):
             len(message) > 10000 for message in [first, followup, *(followups or [])]):
         raise ValueError('The personalized subject or message exceeds the allowed length.')
     html_bodies = clean_email_bodies(supplied_html, 1 + len(followups or []),
-                                   lambda text: personalize(state, p, text, keep_signature=True))
+                                   lambda text: personalize(state, p, text, keep_signature=True), inline_styles=True)
     if html_bodies:
         html_bodies = [signed(message, enabled, True) for message, enabled in zip(html_bodies, signature_flags)]
     if not p['demo'] and not campaign_allowed(state,state.get('campaign_id','main')):

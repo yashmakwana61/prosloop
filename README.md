@@ -2,6 +2,10 @@
 
 A self-hostable B2B outreach workspace with prospect review, editable email sequences, multiple Gmail mailboxes, and a remote MCP connector for Claude and ChatGPT. The local demo uses Python 3.11+, SQLite, and a browser. The hosted mode adds account sign-in and isolated workspaces.
 
+### Advanced email HTML
+
+Open **HTML source** in a sequence step to edit email-safe HTML and CSS. Use **Format HTML** for readable source and **Preview email** to switch between desktop and mobile widths. Supported style rules use tag, class or ID selectors, including simple descendant and child selectors. ProsLoop converts those rules into inline CSS for delivery. Media queries, external stylesheets, scripts, remote CSS resources, and unsupported declarations are removed. The visual editor is read-only on styled steps so it preserves their formatting.
+
 ## Installation and profile setup
 
 1. Clone this repository and open its project directory:
