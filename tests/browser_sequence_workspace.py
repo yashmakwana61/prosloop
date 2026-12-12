@@ -72,6 +72,21 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     logo.evaluate('(img) => img.decode()')
     assert pipeline.load()['mailboxes']['test@example.org']['signature_image']['url'] == image
     dialog.get_by_role('button', name='Close', exact=True).click()
+    composer.get_by_role('button', name='HTML source', exact=True).click()
+    source.fill('<style>.intro{color:#123456}</style><p class="intro" style="font-size:20px">Hello {{first_name}}</p><p>Next paragraph</p>')
+    composer.get_by_role('button', name='Format HTML').click()
+    assert '</style>\n<p' in source.input_value()
+    composer.get_by_role('button', name='Preview email').click()
+    frame = dialog.frame_locator('iframe[title="Rendered email preview"]')
+    intro = frame.get_by_text('Hello Ada',exact=True)
+    intro.wait_for()
+    assert intro.evaluate('(node) => getComputedStyle(node).color') == 'rgb(18, 52, 86)'
+    assert intro.evaluate('(node) => getComputedStyle(node).fontSize') == '20px'
+    dialog.get_by_role('button', name='Mobile',exact=True).click()
+    assert dialog.locator('iframe').bounding_box()['width'] <= 375
+    dialog.get_by_role('button', name='Desktop',exact=True).click()
+    assert dialog.locator('iframe').bounding_box()['width'] > 375
+    dialog.get_by_role('button', name='Close',exact=True).click()
     page.get_by_role('button', name='Review & authorize', exact=True).click()
     review = page.locator('#send-review')
     assert review.get_by_role('button', name='Authorize sending', exact=True).is_disabled()
@@ -81,6 +96,7 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     dialog.get_by_role('button', name='Close', exact=True).click()
     page.get_by_role('button', name='Save draft', exact=True).click()
     page.get_by_text('Draft saved.', exact=True).wait_for()
+    assert '<style>' in pipeline.load()['prospects'][0]['html_bodies'][0]
     reason = ('Recipient mailbox verification is required.' if app.public(pipeline.load())['verify']
               else 'Mailbox verification is unavailable.')
     review.get_by_text(reason).wait_for()

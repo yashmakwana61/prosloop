@@ -35,6 +35,14 @@ def message():
 
 
 def assert_email_typography():
+    styled = ('<style>.intro {color:#123456;font-size:18px;background-image:url(https://evil.example/x)}'
+              '@media screen {p{position:fixed}}</style><p class="intro" onclick="bad()" style="font-size:20px">'
+              '<strong>Hello</strong></p><table style="width:100%"><tr><td>Test</td></tr></table><script>bad()</script>')
+    stored = p.clean_email_bodies([styled],1)[0]
+    assert '<style>' in stored and 'background-image' not in stored and 'bad()' not in stored
+    rendered = p.clean_email_bodies([stored],1,inline_styles=True)[0]
+    assert '<style>' not in rendered and 'color:#123456' in rendered and 'font-size:20px' in rendered
+    assert 'width:100%' in rendered and '<table' in rendered
     body = '<p>Hello<br>Second line</p><p><br></p><p>&nbsp;</p><p>Example signature</p><img src="https://example.org/logo.png" width="160">'
     args = ('sender@example.org', {'email':'recipient@example.org'}, 'Subject', 'Plain message', '<fixture@example.org>')
     with patch.object(providers, 'gmail') as gmail, patch.object(mail_transport, 'send') as smtp:

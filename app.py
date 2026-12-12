@@ -230,7 +230,7 @@ class Handler(BaseHTTPRequestHandler):
         if 'Referrer-Policy' not in (extra or {}):
             self.send_header('Referrer-Policy', 'no-referrer')
         if 'Content-Security-Policy' not in (extra or {}):
-            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' https:; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com https://claude.ai")
+            self.send_header('Content-Security-Policy', "default-src 'self'; img-src 'self' https:; style-src-attr 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://chatgpt.com https://claude.ai")
         if location:
             self.send_header('Location', location)
         for key, value in (extra or {}).items():
@@ -363,6 +363,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(200, result)
             with workspace_lock():
                 state = p.load()
+                if path == '/api/sequence/preview':
+                    prospect = next((row for row in state['prospects'] if row['id'] == data.get('id')), None)
+                    if not prospect:
+                        raise ValueError('Choose a prospect in this workspace.')
+                    if prospect['status'] != 'Draft':
+                        markup = prospect.get('html_bodies') or []
+                        index = data.get('index', 0)
+                        if type(index) is not int or not 0 <= index < len(markup):
+                            raise ValueError('No formatted content is available for this step.')
+                        fragment = p.clean_email_bodies([markup[index]], 1, allow_signature_images=True, inline_styles=True)[0]
+                    else:
+                        sample = dict(prospect, demo=True)
+                        p.queue(state, sample, dict(data, followups=[], delays=[]), False, 0)
+                        fragment = sample['html_bodies'][0]
+                    return self.respond(200, {'html':providers.styled_email(fragment)})
                 if path == '/api/campaign/switch':
                     onboarding.switch(state,data)
                     p.save(state)

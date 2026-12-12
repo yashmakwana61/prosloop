@@ -735,8 +735,16 @@ function sequenceEditor(p, editable, form) {
     form.dispatchEvent(new Event('draftchange'));
   };
   const labelFor = index => index ? 'Follow-up ' + index : 'Initial email';
+  const htmlFor = step => step.source ?? step.html ?? plainEmailMarkup(step.body);
+  const usesEmailStyles = markup => /<(?:style\b|table\b)|\sstyle\s*=/i.test(markup);
+  function visualMarkup(markup) {
+    const template = document.createElement('template');
+    template.innerHTML = markup;
+    template.content.querySelectorAll('script,style,link,iframe,object,embed,svg,math,template,img').forEach(node => node.remove());
+    return template.innerHTML;
+  }
   const payload = () => ({id:p.id, subject, draft:steps[0].body, followups:steps.slice(1).map(step => step.body),
-    delays:steps.slice(1).map(step => step.delay), html_bodies:steps.map(step => step.html ?? plainEmailMarkup(step.body)),
+    delays:steps.slice(1).map(step => step.delay), html_bodies:steps.map(htmlFor),
     signature_enabled:steps.map(step => step.signature), expected_sender:expectedSender});
 
   let openPreview;
@@ -848,9 +856,30 @@ function sequenceEditor(p, editable, form) {
     source.wrap = 'soft';
     source.readOnly = !editable;
     source.maxLength = 16000;
-    const sourceHelp = el('p', 'Use email HTML for headings, paragraphs, links, lists, quotes, and text formatting. Insert personalization into the message text, such as {{first_name}}.', 'hint');
+    const sourceHelp = el('p', 'Use style tags, inline styles, and tables. Supported rules become inline styles when sent. Scripts, remote CSS, and media queries are removed.', 'hint');
     sourceHelp.id = 'email-source-help';
-    sourcePane.append(source, sourceHelp);
+    const sourceTools = el('div', undefined, 'actions email-source-tools');
+    if (editable) {
+      const format = el('button', 'Format HTML', 'secondary');
+      format.type = 'button';
+      format.onclick = () => {
+        const formatted = formatEmailSource(source.value);
+        if (formatted !== source.value) {
+          source.setRangeText(formatted, 0, source.value.length, 'start');
+          source.oninput();
+        }
+        source.focus();
+      };
+      const addStyle = el('button', 'Insert style block', 'secondary');
+      addStyle.type = 'button';
+      addStyle.onclick = () => {
+        source.setRangeText('<style>\np { color: #172638; margin-bottom: 12px; }\n</style>\n',0,0,'end');
+        source.oninput();
+        source.focus();
+      };
+      sourceTools.append(format, addStyle);
+    }
+    sourcePane.append(sourceTools, source, sourceHelp);
     composer.append(label, modes, visualPane, sourcePane);
     const quill = new Quill(body, {
       theme: 'snow',
@@ -866,7 +895,7 @@ function sequenceEditor(p, editable, form) {
     quill.root.setAttribute('aria-label', 'Message');
     quill.root.setAttribute('aria-multiline', 'true');
     if (!editable) quill.root.setAttribute('aria-readonly', 'true');
-    if (step.html) quill.setContents(quill.clipboard.convert({html:step.html}), 'silent');
+    if (step.html) quill.setContents(quill.clipboard.convert({html:visualMarkup(step.html)}), 'silent');
     else quill.setText(step.body || '', 'silent');
     let lastSelection = {index:Math.max(0, quill.getLength() - 1), length:0};
     quill.on('selection-change', range => {
@@ -882,7 +911,12 @@ function sequenceEditor(p, editable, form) {
       dirty();
       updatePreview();
     });
+    const styledNotice = el('p','This step uses custom HTML. Edit it in HTML Source to keep its styles and layout.','hint');
+    visualPane.prepend(styledNotice);
     const showMode = useSource => {
+      const styled = usesEmailStyles(htmlFor(step));
+      quill.enable(editable && !styled);
+      styledNotice.hidden = !styled;
       step.sourceMode = useSource;
       visualPane.hidden = useSource;
       sourcePane.hidden = !useSource;
@@ -899,10 +933,8 @@ function sequenceEditor(p, editable, form) {
     source.onfocus = () => { insertInSubject = false; };
     source.oninput = () => {
       step.source = source.value;
-      const template = document.createElement('template');
-      template.innerHTML = source.value;
-      template.content.querySelectorAll('script,style,iframe,object,embed,svg,math,template').forEach(node => node.remove());
-      quill.setContents(quill.clipboard.convert({html:template.innerHTML}), 'silent');
+      quill.setContents(quill.clipboard.convert({html:visualMarkup(source.value)}), 'silent');
+      quill.enable(editable && !usesEmailStyles(source.value));
       lastSelection = {index:Math.max(0, quill.getLength() - 1), length:0};
       step.body = quill.getText().slice(0, -1);
       step.html = quill.getSemanticHTML();
@@ -929,6 +961,10 @@ function sequenceEditor(p, editable, form) {
       insert.append(new Option('Mailbox signature', 'signature'));
       insert.onchange = () => {
         if (!insert.value) return;
+        if (!step.sourceMode && usesEmailStyles(htmlFor(step)) && !insertInSubject) {
+          showMode(true);
+          source.focus();
+        }
         const token = '{{' + insert.value + '}}';
         if (insertInSubject && subjectField && insert.value !== 'signature') {
           subjectField.setRangeText(token, subjectField.selectionStart, subjectField.selectionEnd, 'end');
@@ -965,14 +1001,42 @@ function sequenceEditor(p, editable, form) {
     previewButton.type = 'button';
     heading.append(previewButton);
     openPreview = () => {
-      const {body, note, button, dialog} = workflow(labelFor(index) + ' preview');
+      const {body, note, button, dialog, post} = workflow(labelFor(index) + ' preview');
       dialog.classList.add('lead-preview-dialog');
-      body.append(preview.cloneNode(true));
+      const rendered = preview.cloneNode(true);
+      const sizes = el('div', undefined, 'actions');
+      const area = el('div', undefined, 'email-preview-viewport');
+      area.append(rendered);
+      body.append(sizes, area);
+      for (const [name, mode] of [['Desktop','desktop'],['Mobile','mobile']]) {
+        const option = el('button', name, 'secondary');
+        option.type = 'button';
+        option.setAttribute('aria-pressed',String(mode === 'desktop'));
+        option.onclick = () => {
+          area.classList.toggle('mobile', mode === 'mobile');
+          for (const choice of sizes.children) choice.setAttribute('aria-pressed',String(choice === option));
+        };
+        sizes.append(option);
+      }
+      if (usesEmailStyles(htmlFor(step))) {
+        const frame = el('iframe', undefined, 'styled-email-preview');
+        frame.title = 'Rendered email preview';
+        frame.setAttribute('sandbox','');
+        note.textContent = 'Rendering email…';
+        post('sequence/preview',{id:p.id,index,subject,draft:step.body,html_bodies:[htmlFor(step)],signature_enabled:[step.signature]})
+          .then(result => {
+            if (!dialog.open) return;
+            frame.srcdoc = '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+              '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; img-src https:; style-src-attr &apos;unsafe-inline&apos;; form-action &apos;none&apos;">' + result.html;
+            rendered.querySelector('.email-preview-body').replaceWith(frame);
+            note.textContent = 'Preview uses the rendered email HTML. Unsupported styles are omitted.';
+          }).catch(error => { note.textContent = error.message; });
+      }
       if (editable && mailbox?.connected && !mailbox.paused) {
         button('Send test to my mailbox', async () => {
           if (!window.confirm('Send a test of this step to ' + mailbox.email + '?')) return;
           const sent = await action('test-send', {id:p.id, mailbox:mailbox.id, subject, draft:step.body,
-            html_bodies:[step.html ?? plainEmailMarkup(step.body)], signature_enabled:[step.signature]}, 'Test email sent.');
+            html_bodies:[htmlFor(step)], signature_enabled:[step.signature]}, 'Test email sent.');
           note.textContent = sent ? 'Test sent to ' + mailbox.email + '.' : $('#notice').textContent;
         }).className = 'secondary';
       }
@@ -1080,7 +1144,9 @@ function signatureContent(mailbox) {
 
 function formatEmailSource(markup) {
   // Separate the editor's block tags without adding whitespace within inline text.
-  return markup.replace(/(<\/(?:p|h2|h3|blockquote|ul|ol|li)>)[ \t]*(?=<(?:p|h2|h3|blockquote|ul|ol|li)(?=[\s>]))/gi, '$1\n');
+  return markup
+    .replace(/(<\/(?:style|p|div|h2|h3|blockquote|ul|ol|li|table|tr)>)[ \t]*(?=<(?:style|p|div|h2|h3|blockquote|ul|ol|li|table|tr)(?=[\s>]))/gi, '$1\n')
+    .replace(/<style>([^<]*)<\/style>/gi, (_, css) => '<style>\n' + css.trim().replace(/}\s*(?=\S)/g,'}\n') + '\n</style>');
 }
 
 function plainEmailMarkup(message) {

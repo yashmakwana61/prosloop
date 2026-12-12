@@ -147,6 +147,19 @@ def gmail(token, path, data=None):
     return request(GMAIL + path, data, {'Authorization': 'Bearer ' + token})[1]
 
 
+def styled_email(html_body):
+    # Editor blank paragraphs would otherwise stack with client margins.
+    compact = re.sub(r'<p>(?:\s|&nbsp;|<br\s*/?>)*</p>', '', html_body, flags=re.I)
+    def paragraph(match):
+        attrs = match[1] or ''
+        if re.search(r'\bstyle="', attrs, flags=re.I):
+            return '<p' + re.sub(r'\bstyle="', 'style="margin:0 0 10px;', attrs, count=1, flags=re.I) + '>'
+        return '<p' + attrs + ' style="margin:0 0 10px;">'
+    compact = re.sub(r'<p(\s[^>]*)?>', paragraph, compact, flags=re.I)
+    return ('<div style="font-family:Arial,Helvetica,sans-serif;'
+            'font-size:16px;line-height:22px;">' + compact + '</div>')
+
+
 def send(token, sender, prospect, subject, body, message_id, *, html_body=None, sender_name=''):
     mail = EmailMessage()
     mail['From'], mail['To'], mail['Subject'] = formataddr((sender_name, sender)), prospect['email'], subject
@@ -156,13 +169,7 @@ def send(token, sender, prospect, subject, body, message_id, *, html_body=None, 
         mail['References'] = ' '.join(dict.fromkeys([prospect['first_message'], prospect['last_message']]))
     mail.set_content(body)
     if html_body:
-        # The editor uses empty paragraphs for blank lines. The paragraph
-        # margin already supplies spacing, so avoid sending both.
-        compact = re.sub(r'<p>(?:\s|&nbsp;|<br\s*/?>)*</p>', '', html_body, flags=re.I)
-        compact = re.sub(r'<p>', '<p style="margin:0 0 10px;">', compact, flags=re.I)
-        styled = ('<div style="font-family:Arial,Helvetica,sans-serif;'
-                  'font-size:16px;line-height:22px;">' + compact + '</div>')
-        mail.add_alternative(styled, subtype='html')
+        mail.add_alternative(styled_email(html_body), subtype='html')
     if isinstance(token,dict):
         from mail_transport import send as smtp_send
         return smtp_send(token,mail)
