@@ -1,10 +1,8 @@
 """Provider adapters. Uses only Python's standard library."""
 import base64
-import html
 import json
 import os
 import re
-import time
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
 from urllib.error import HTTPError

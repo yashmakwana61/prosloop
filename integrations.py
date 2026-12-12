@@ -2,7 +2,6 @@
 import json
 import os
 import re
-from datetime import datetime, timezone
 
 import billing
 import campaign_setup

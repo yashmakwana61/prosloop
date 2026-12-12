@@ -186,7 +186,7 @@ from the latest read when saving. Authorization takes place in the workspace UI.
 
 LeadEngine MCP tools are enabled by default. Set LOOP_LEADENGINE_ENABLED=0 to hide them. Refresh the
 tools in the private ChatGPT plugin connected to that instance. Discovery uses
-Brave when `BRAVE_API_KEY` is set, or DuckDuckGo and Bing otherwise. It searches with
+Brave when `BRAVE_API_KEY` is set, or the key-free Google, Yandex, Bing and DuckDuckGo backends otherwise. It searches with
 saved campaign criteria and reads company websites for published work addresses.
 The preview contains sources for the person and address and expires after 30 minutes.
 

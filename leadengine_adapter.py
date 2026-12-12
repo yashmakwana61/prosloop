@@ -55,14 +55,15 @@ def search_public(query, n):
     search = DDGS(timeout=4, verify=certifi.where())
     rows = []
     failures = 0
-    for backend in ('bing','duckduckgo'):
+    backends = ('google','yandex','bing','duckduckgo')
+    for backend in backends:
         try:
             rows = search.text(query,max_results=n,backend=backend)
         except DDGSException:
             failures += 1
         if rows:
             break
-    if failures == 2:
+    if failures == len(backends):
         raise ValueError('Public search backends are unavailable.')
     return [{'url': x['href'], 'title': x.get('title') or '', 'snippet': x.get('body') or ''}
             for x in rows if isinstance(x.get('href'), str) and x['href'].startswith(('http://', 'https://'))]
