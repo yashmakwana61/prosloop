@@ -236,7 +236,10 @@ function renderSenderChoices(selected, mode) {
 }
 
 function mailboxStatus(mailbox) {
-  return !mailbox.connected ? 'Reconnect needed' : mailbox.paused ? 'Paused' : 'Connected';
+  if (mailbox.sync_issue === 'reauthorize') return 'Reconnect required';
+  if (mailbox.sync_issue === 'configuration') return 'Authorization setup needs attention';
+  if (mailbox.sync_issue === 'delayed') return 'Sync delayed';
+  return !mailbox.connected ? 'Reconnect required' : mailbox.paused ? 'Paused' : 'Connected';
 }
 
 function renderMailboxCards(boxes) {
@@ -252,6 +255,12 @@ function renderMailboxCards(boxes) {
     summary.append(identity, el('span', mailboxStatus(box), 'pill ' + (box.connected && !box.paused ? 'booked' : 'review')));
     card.append(summary, el('p', `${box.used} of ${box.daily} sends used today`, 'hint'));
     card.append(el('p', box.last_sync ? 'Last inbox sync: ' + displayTime(box.last_sync) : 'No successful inbox sync yet.', 'hint'));
+    if (box.sync_issue === 'delayed') {
+      card.append(el('p','Sending is paused until inbox sync succeeds. ProsLoop retries automatically.','hint'));
+    }
+    if (box.sync_issue === 'configuration') {
+      card.append(el('p','Ask your workspace administrator to check the OAuth client configuration.','hint'));
+    }
     const form = el('form');
     const displayLabel = el('label', 'Sender name');
     const display = el('input');
@@ -370,6 +379,7 @@ const pipelineViews = {
   all: () => true,
   review: p => ['Draft', 'Reply to review', 'Delivery needs review'].includes(p.status),
   scheduled: p => ['Queued', 'Waiting'].includes(p.status),
+  'needs-reply': p => p.status === 'Reply to review',
   replied: p => Boolean(p.reply) && p.status !== 'Delivery needs review',
   booked: p => p.status === 'Meeting booked',
   stopped: p => statusClass(p.status) === 'stopped',
@@ -480,6 +490,10 @@ $('#bulk-apply').onclick = async () => {
   if (busy || !bulkIds.size) return;
   const category = $('#bulk-action').value;
   if (!category) return;
+  if (category === 'Verify mailboxes') {
+    openBulkVerification();
+    return;
+  }
   if (category !== 'Review drafts' &&
       !window.confirm('Record “' + category + '” for ' + bulkIds.size + ' selected prospects? This stops their scheduled outreach.')) return;
   const saved = await action('pipeline/bulk', {ids:[...bulkIds], category, revision:state.setup.revision},
@@ -491,6 +505,43 @@ $('#bulk-apply').onclick = async () => {
     if (category === 'Review drafts') location.hash = '#setup/review';
   }
 };
+
+function openBulkVerification() {
+  const {body,note,button,post,dialog} = workflow('Verify selected mailboxes');
+  const selected = state.prospects.filter(p => bulkIds.has(p.id));
+  const eligible = selected.filter(p => !p.demo && p.status === 'Draft' && p.verification !== 'valid');
+  if (!state.verify || !eligible.length || eligible.length > 10) {
+    body.append(el('p', !state.verify ? 'Mailbox verification is unavailable.' :
+      !eligible.length ? 'No selected drafts need verification.' :
+      'Select up to 10 unverified drafts per check.'));
+    return;
+  }
+  const estimate = state.billing.remaining.verification;
+  body.append(el('p', eligible.length + ' drafts to check. Up to ' + Math.min(estimate, eligible.length) +
+    ' verification credits may be used. ' + estimate + ' available. No email is sent.'),
+    el('p', (selected.length - eligible.length) + ' verified, sample, or non-draft selections skipped.', 'hint'));
+  button('Verify ' + eligible.length + ' mailboxes', async () => {
+    const results = el('ul');
+    body.replaceChildren(results);
+    for (const [index, prospect] of eligible.entries()) {
+      if (!dialog.open) break;
+      note.textContent = 'Checking ' + (index + 1) + ' of ' + eligible.length + '…';
+      try {
+        const updated = await post('verify', {id:prospect.id});
+        const checked = updated.prospects.find(row => row.id === prospect.id);
+        const label = checked.verification === 'valid' ? 'Verified' :
+          ['invalid','opted_out'].includes(checked.verification) ? 'Blocked' :
+          (checked.bouncer_check || checked.mailbox_check || checked.verification || 'Unknown').replaceAll('_',' ') +
+          ' · live sending blocked';
+        results.append(el('li',prospect.name + ' · ' + label));
+      } catch (error) {
+        results.append(el('li',prospect.name + ' · ' + error.message));
+      }
+    }
+    await load();
+    note.textContent = 'Verification finished. Review the results above.';
+  });
+}
 
 function renderLead() {
   const prospect = state.prospects.find(row => row.id === selectedId);
@@ -597,14 +648,8 @@ function prospectButton(p) {
 
 function nextAction(p) {
   if (statusClass(p.status) === 'stopped') return 'No further emails';
-  if (!p.demo && p.approved_sender && ['Queued', 'Waiting'].includes(p.status)) {
-    const sender = state.mailboxes?.find(box => box.id === p.approved_sender.toLowerCase());
-    if (!sender?.connected) return 'Reconnect mailbox';
-    if (sender.paused) return 'Mailbox paused';
-    if (sender.used >= sender.daily) return 'Daily mailbox limit';
-    if (state.daily_send_attempts >= state.campaign.daily) return 'Daily campaign limit';
-  }
-  if (p.due) return 'Due ' + new Date(p.due * 1000).toLocaleDateString(undefined, {month:'short', day:'numeric'});
+  if (state.scheduled_status?.[p.id]) return state.scheduled_status[p.id];
+  if (p.due) return 'Due ' + displayTime(p.due);
   return {Draft: 'Review draft', 'Reply to review': 'Review reply', 'Delivery needs review': 'Review delivery'}[p.status] || '—';
 }
 
@@ -1040,10 +1085,26 @@ function prospectDetail(p) {
   activity.append(el('h2', 'Activity'));
   const events = el('ul');
   if (p.sent) events.append(el('li', p.sent + (p.sent === 1 ? ' email sent' : ' emails sent')));
-  if (p.due) events.append(el('li', 'Next send: ' + new Date(p.due * 1000).toLocaleString()));
+  if (p.due) events.append(el('li', 'Scheduled: ' + displayTime(p.due)));
+  const sendingStatus = state.scheduled_status?.[p.id];
+  if (sendingStatus) {
+    const row = el('li',sendingStatus);
+    if (/mailbox/i.test(sendingStatus)) {
+      const fix = el('a',' Open Mailboxes'); fix.href = '#company/mailboxes'; row.append(fix);
+    } else if (/monthly|plan/i.test(sendingStatus)) {
+      const fix = el('a',' Open Billing'); fix.href = '#billing'; row.append(fix);
+    }
+    events.append(row);
+  }
   if (p.reply) events.append(el('li', (p.status === 'Delivery needs review' ? 'Delivery issue: ' : 'Latest outcome: ') + p.reply));
   if (!events.children.length) events.append(el('li', 'No email activity yet.'));
   activity.append(events);
+  if (p.reply && p.subject && p.sent) {
+    const original = el('details', undefined, 'sequence-preview');
+    original.append(el('summary','Initial email'),el('strong',p.subject),
+      el('div',p.draft || '', 'email-preview-body'));
+    activity.append(original);
+  }
   if (p.status === 'Delivery needs review') {
     const pending = p.pending_send;
     activity.append(el('p', pending ? 'Sending is paused while you check the original message.' :
@@ -1193,8 +1254,11 @@ function prospectDetail(p) {
   if (!end.includes(p.status)) {
     const outcomes = el('div',undefined,'outcomes'), select = el('select');
     select.setAttribute('aria-label','Pipeline outcome');
+    select.add(new Option('Choose an outcome', ''));
     for (const value of end) select.add(new Option(value));
     const apply = el('button','Record outcome','secondary');
+    apply.disabled = true;
+    select.onchange = () => { apply.disabled = !select.value; };
     apply.onclick = () => {
       if (form.hasAttribute('data-edited')) {
         $('#notice').textContent = 'Save your draft changes before recording an outcome.';
@@ -1533,6 +1597,12 @@ function openDiscovery() {
     await load();
     body.replaceChildren(el('h3', preview.candidates.length + ' matches · ' + preview.charged + ' credits used'),
       el('p', preview.candidates.length ? 'Select public contacts to recheck and add as unverified drafts.' : 'No new public work emails found. Try broader targeting in Campaign.'));
+    if (!preview.candidates.length) {
+      const link = el('a','Edit campaign targeting'); link.href = '#campaign';
+      link.onclick = () => dialog.close();
+      body.append(el('p','Try one country and a broader job title, then search again.'),link);
+    }
+    if (preview.duplicates_skipped) body.append(el('p',preview.duplicates_skipped + ' duplicates skipped during preview.','hint'));
     const choices = [];
     for (const row of preview.candidates) {
       const line = el('div'), label = el('label',undefined,'setup-choice'), check = el('input');
@@ -1541,6 +1611,7 @@ function openDiscovery() {
       choices.push(check);
       label.append(check, el('span', [row.name,row.role,row.company,row.email].join(' · ')));
       line.append(label);
+      if (row.signal) line.append(el('p',row.signal,'hint'));
       if (/^https?:\/\//i.test(row.email_source)) {
         const source = el('a','Published email source');
         Object.assign(source,{href:row.email_source,target:'_blank',rel:'noopener noreferrer'});

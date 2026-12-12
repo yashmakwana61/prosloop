@@ -74,6 +74,7 @@ class Incoming(imaplib.IMAP4):
 def connection(config, incoming):
     protocol='IMAP' if incoming else 'SMTP'
     client=None
+    stage='server connection and TLS'
     try:
         user=config['username']
         auth='user='+user+'\x01auth=Bearer '+config.get('access_token','')+'\x01\x01'
@@ -81,10 +82,12 @@ def connection(config, incoming):
             client=Incoming(config['imap'],config['imap_port'],timeout=12)
             if config['imap_port']==143:
                 client.starttls(TLS)
+            stage='authentication'
             if 'access_token' in config:
                 client.authenticate('XOAUTH2',lambda challenge: auth.encode() if not challenge else b'')
             else:
                 client.login(user,config['password'])
+            stage='read-only inbox access'
             if client.select('INBOX',readonly=True)[0]!='OK':
                 raise ValueError('Check permission to read the inbox.')
         else:
@@ -93,13 +96,20 @@ def connection(config, incoming):
             if config['smtp_port']==587:
                 client.starttls(context=TLS)
                 client.ehlo()
+            stage='authentication'
             if 'access_token' in config:
                 client.auth('XOAUTH2',lambda challenge=None: auth if not challenge else '')
             else:
                 client.login(user,config['password'])
+        stage='mail operation'
         yield client
     except (OSError,imaplib.IMAP4.error,UnicodeError,smtplib.SMTPException,EOFError) as exc:
-        raise ValueError(f'{protocol} connection failed. Check the host, encryption, permissions and account credentials.') from None
+        hints = {
+            'server connection and TLS': 'Check the server name, port and encryption.',
+            'authentication': 'Check the mailbox address, password or app password, and provider permissions.',
+            'read-only inbox access': 'Check that IMAP access is enabled for this mailbox.',
+        }
+        raise ValueError(f'{protocol} {stage} failed. {hints.get(stage, "Check your mailbox provider and try again.")}') from None
     finally:
         if client:
             try:

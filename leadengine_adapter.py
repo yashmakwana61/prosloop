@@ -183,10 +183,13 @@ def save_preview(state, revision, rows, requested, *, researched=False):
         raise ValueError('Campaign criteria changed during research. Run a new preview.')
     remaining = {pipeline.email_key(row['email']) for row in state['prospects']}
     candidates = []
+    duplicates_skipped = 0
     for row in rows:
         if pipeline.email_key(row['email']) not in remaining:
             candidates.append(dict(row, candidate_id=secrets.token_hex(8)))
             remaining.add(pipeline.email_key(row['email']))
+        else:
+            duplicates_skipped += 1
     charged = 0
     batch = {'preview_id': secrets.token_urlsafe(18), 'expires': int(time.time()) + BATCH_TTL,
              'revision': revision, 'candidates': candidates, 'researched': researched}
@@ -199,7 +202,7 @@ def save_preview(state, revision, rows, requested, *, researched=False):
     else:
         candidates, charged = billing.reveal(state, candidates, persist=persist)
     return {key: batch[key] for key in ('preview_id', 'candidates')} | {
-        'charged': charged, 'requested': requested, 'found': len(candidates), 'verification': 'pending',
+        'charged': charged, 'requested': requested, 'found': len(candidates), 'duplicates_skipped': duplicates_skipped, 'verification': 'pending',
         'expires_in_seconds': BATCH_TTL}
 
 

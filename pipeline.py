@@ -92,6 +92,7 @@ def connect_mailbox(state, email, tokens):
     if box.get('kind') and not tokens.get('sealed'):
         raise ValueError('Reconnect this account using the original provider.')
     box.update(tokens=tokens, error=False)
+    box.pop('sync_issue', None)
     state['sender'] = state.get('sender') or email
     if key == state['sender'].lower():
         state['tokens'] = tokens
@@ -343,6 +344,8 @@ def get_token(state, mailbox):
         return mail_transport.token(state,mailbox)
     token = mailbox['tokens']
     if token.get('expires', 0) <= time.time() + 60:
+        if not token.get('refresh_token'):
+            raise providers.ProviderError('oauth2.googleapis.com', 400, 'invalid_grant')
         refreshed = providers.exchange(refresh_token=token['refresh_token'], grant_type='refresh_token')
         token.update(refreshed, expires=time.time() + refreshed['expires_in'])
         save(state)
@@ -476,6 +479,41 @@ def permitted_day(state,now):
     return datetime.fromtimestamp(now,ZoneInfo(settings.get('timezone','UTC'))).weekday() in settings.get('days',list(range(7)))
 
 
+def sending_blocker(state, prospect, live, counts, attempts, credits, now):
+    if prospect['status'] not in READY:
+        return ''
+    campaign = campaign_for(state, prospect)
+    due = prospect.get('due')
+    if not prospect['demo']:
+        if not live:
+            return 'Live sending is disabled'
+        if not campaign_allowed(state, prospect.get('campaign_id', 'main')):
+            return 'Campaign paused by your plan'
+        key = prospect.get('approved_sender', '').lower()
+        box = mailboxes(state).get(key, {})
+        if not box.get('tokens') or box.get('sync_issue') == 'reauthorize':
+            return 'Reconnect sending mailbox'
+        if box.get('sync_issue') == 'configuration':
+            return 'Mailbox authorization setup needs attention'
+        if box.get('error'):
+            return 'Inbox sync delayed · retrying automatically'
+        if box.get('paused'):
+            return 'Sending mailbox paused'
+        if not billing.mailbox_allowed(state, key):
+            return 'Sending mailbox exceeds plan limit'
+        if credits == 0:
+            return 'Monthly sending allowance reached'
+        if not permitted_day(state, now):
+            return 'Outside scheduled sending days'
+        if due and due <= now and counts.get(key, 0) >= min(box['daily'], prospect.get('approved_mailbox_daily') or box['daily']):
+            return 'Daily mailbox limit reached · resets at 00:00 UTC'
+    if due and due > now:
+        return ''
+    if attempts >= min(campaign['daily'], prospect.get('approved_daily', campaign['daily'])):
+        return 'Daily campaign limit reached · resets at 00:00 UTC'
+    return 'Waiting for the next scheduler check'
+
+
 def tick(state, live=False, now=None):
     now = time.time() if now is None else now
     boxes = mailboxes(state)
@@ -484,7 +522,7 @@ def tick(state, live=False, now=None):
               if p.get('thread') or (live and not p['demo'] and p['status'] in READY)}
     for key in active & boxes.keys():
         box = boxes[key]
-        if not box.get('tokens'):
+        if not box.get('tokens') or box.get('sync_issue') == 'reauthorize':
             continue
         try:
             token = get_token(state, box)
@@ -492,13 +530,21 @@ def tick(state, live=False, now=None):
             box['last_sync'] = time.time()
             if box.get('error'):
                 box['error'] = False
+                box.pop('sync_issue', None)
                 save(state)
             if not box.get('paused') and billing.mailbox_allowed(state,key):
                 tokens[key] = token
-        except (RuntimeError, ValueError, KeyError):
-            if not box.get('error'):
-                box['error'] = True
-                save(state)
+        except (RuntimeError, ValueError, KeyError) as error:
+            issue = 'delayed'
+            if isinstance(error, providers.ProviderError):
+                if error.code == 'invalid_grant':
+                    issue = 'reauthorize'
+                elif error.code in {'invalid_client', 'unauthorized_client'}:
+                    issue = 'configuration'
+                elif error.host == 'gmail.googleapis.com' and error.status == 401:
+                    box['tokens']['expires'] = 0
+            box.update(error=True, sync_issue=issue)
+            save(state)
     date = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
     state['attempts'] = [a for a in state['attempts'] if a[0] == date]
     counts = daily_usage(state, date)

@@ -25,11 +25,21 @@ def plan_id(tier,cycle):
     return os.getenv(f'RAZORPAY_{tier.upper()}_{cycle.upper()}','')
 
 
+def pending_orders(state):
+    mode = os.getenv('RAZORPAY_MODE','test')
+    now = time.time()
+    return [order for order in state.get('checkout_orders', {}).values()
+            if order['mode'] == mode and not order.get('paid') and not order.get('closed')
+            and order['created'] + 7 * 86400 > now][-10:]
+
+
 def options(state):
     return dict(plans=billing.PLANS, packs=billing.PACKS, checkout=enabled(),
                 mode=os.getenv('RAZORPAY_MODE','test'),
                 offers=[f'{t}-{c}' for t in ('Founder','Growth') for c in ('monthly','annual') if enabled() and plan_id(t,c)],
                 receipts=list(state.get('receipts',{}).values())[-30:],
+                pending_checkouts=[{key: order[key] for key in ('id','created','amount','tier','cycle','pack') if key in order}
+                                   for order in pending_orders(state)],
                 subscription_id=state.get('subscription',{}).get('id',''))
 
 
@@ -51,6 +61,17 @@ def trusted(url):
 def action(state,path,data):
     if not enabled() or not re.fullmatch('[a-f0-9]{64}',Path(pipeline.database_path()).stem):
         raise ValueError('Billing is unavailable for this workspace.')
+    if path.endswith('/status'):
+        order = next((item for item in pending_orders(state) if item['id'] == data.get('id')), None)
+        if not order:
+            return {'message':'This checkout is no longer pending. Check Billing history and your plan.'}
+        info = api(('payment_links/' if 'pack' in order else 'subscriptions/') + order['id'])
+        status = info.get('status')
+        if status == 'paid' or isinstance(info.get('paid_count'), int) and info['paid_count'] > 0:
+            return {'message':'Razorpay recorded a payment. ProsLoop is waiting for verified payment confirmation. If access remains unavailable, contact support with this checkout reference: ' + order['id']}
+        if status in ('cancelled','expired','completed'):
+            return {'message':'This checkout is closed. Check Billing history before starting another checkout.'}
+        return {'message':'Razorpay has not recorded a completed payment for this checkout.'}
     sub=state.get('subscription',{})
     now=int(time.time())
     if path.endswith('/cancel') or path.endswith('/manage'):

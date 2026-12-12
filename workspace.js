@@ -121,6 +121,18 @@ function drawBilling(){
     b.disabled=!v.checkout;packs.append(b);
   }
   root.append(el('h2','One-time credit packs'),packs,el('h2','Billing history'));
+  if(v.pending_checkouts.length){
+    const pending=el('section',undefined,'panel');
+    pending.append(el('h3','Pending checkouts'));
+    for(const order of [...v.pending_checkouts].reverse()){
+      const row=el('div',undefined,'actions');
+      const label=order.pack ? order.pack+' lead credits' : order.tier+' · '+order.cycle;
+      row.append(el('span',label+' · $'+(order.amount/100).toFixed(2)+' · '+when(order.created)),
+        control('Check payment status',()=>pay('status',{id:order.id})));
+      pending.append(row);
+    }
+    root.append(pending);
+  }
   if(!v.receipts.length)root.append(el('p','No payments yet.','hint'));
   for(const r of [...v.receipts].reverse()){
     const text=[when(r.at),r.payment,'USD '+(r.amount/100).toFixed(2),r.refunded?'Refunded USD '+r.refunded/100:'Paid'].join(' · ');
@@ -168,7 +180,7 @@ function mailDialog(ms,address=''){
     return;
   }
   const presets={gmail:['smtp.gmail.com','imap.gmail.com'],outlook:['smtp.office365.com','outlook.office365.com'],
-    zoho:['smtp.zoho.com','imap.zoho.com'],hostinger:['smtp.hostinger.com','imap.hostinger.com'],
+    godaddy:['smtpout.secureserver.net','imap.secureserver.net'],zoho:['smtp.zoho.com','imap.zoho.com'],hostinger:['smtp.hostinger.com','imap.hostinger.com'],
     titan:['smtp.titan.email','imap.titan.email'],namecheap:['mail.privateemail.com','mail.privateemail.com'],
     workmail:['smtp.mail.us-east-1.awsapps.com','imap.mail.us-east-1.awsapps.com']};
   const preset=el('select');
@@ -185,7 +197,7 @@ function mailDialog(ms,address=''){
   preset.onchange=()=>{
     const servers=presets[preset.value]||['',''];
     form.elements.smtp.value=servers[0];form.elements.imap.value=servers[1];
-    form.elements.smtp_port.value=['titan','hostinger','namecheap','workmail'].includes(preset.value)?'465':'587';
+    form.elements.smtp_port.value=['titan','hostinger','namecheap','workmail','godaddy'].includes(preset.value)?'465':'587';
   };
   form.elements.email.onchange=()=>{
     const domain=form.elements.email.value.toLowerCase().split('@')[1];

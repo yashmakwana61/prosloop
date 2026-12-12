@@ -42,15 +42,21 @@ def public(state, *, include_setup=True):
     view = billing.summary(state,True)
     date = datetime.now(timezone.utc).date().isoformat()
     usage = p.daily_usage(state, date)
+    now = time.time()
+    demo_attempts = sum(a[0] == date and a[1] for a in state['attempts'])
+    real_attempts = sum(usage.values())
+    scheduled = {row['id']: p.sending_blocker(state, row, LIVE, usage,
+                 demo_attempts if row['demo'] else real_attempts, view['remaining']['emails'], now)
+                 for row in state['prospects'] if row['status'] in p.READY}
     return {**{key: state[key] for key in ('profile', 'campaign', 'prospects', 'sender', 'notice')},
             'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
                            'kind':box.get('kind','Gmail'), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
-                           'last_sync': box.get('last_sync')}
+                           'last_sync': box.get('last_sync'), 'sync_issue':box.get('sync_issue') or ('delayed' if box.get('error') else '')}
                           for key, box in boxes.items()],
             **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
             'sending': p.sending_settings(state), 'next_sender': p.selected_mailbox(state),
             'scheduler_at': state.get('scheduler_at'),
-            'daily_send_attempts': sum(usage.values()),
+            'daily_send_attempts': real_attempts, 'scheduled_status':scheduled,
             'booking': {key: state.get('calendly', {}).get(key) for key in ('enabled', 'last_received')},
             'board_order': state.get('board_order', []),
             'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': bool(os.getenv('HUNTER_API_KEY')) or mailbox_verifier.available(),
@@ -371,7 +377,7 @@ class Handler(BaseHTTPRequestHandler):
                     state['ms_email']=email.lower()
                     billing.require_mailbox(state,email.lower())
                     return self.respond(200,mail_transport.start(state,ORIGIN))
-                if path in ('/api/billing/checkout','/api/billing/cancel','/api/billing/manage'):
+                if path in ('/api/billing/checkout','/api/billing/cancel','/api/billing/manage','/api/billing/status'):
                     return self.respond(200, payments.action(state,path,data))
                 if path == '/api/google-client':
                     if google_ready():
