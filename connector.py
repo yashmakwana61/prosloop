@@ -268,6 +268,7 @@ def dispatch(name, args):
         for box in result['mailboxes']:
             box.pop('signature', None)
             box.pop('signature_html', None)
+            box.pop('signature_image', None)
         return result
     if name == 'get_campaign_criteria':
         return {'target_market': state['profile'].get('market', ''), 'geography': state['campaign'].get('geo', ''),

@@ -221,16 +221,51 @@ def personalize(state, prospect, message, keep_signature=False):
     return re.sub(r'\{\{\s*([a-z_]+)\s*\}\}', replace, message, flags=re.IGNORECASE)
 
 
+def signature_image_values(image):
+    if not isinstance(image, dict) or set(image) - {'url', 'alt'}:
+        raise ValueError('Provide an image URL and optional alternative text.')
+    url, alt = image.get('url', ''), image.get('alt', '')
+    if not isinstance(url, str) or not isinstance(alt, str) or len(url) > 2048 or len(alt) > 160:
+        raise ValueError('Use an HTTPS image URL and alternative text up to 160 characters.')
+    if not url:
+        return {}
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ''
+        valid = (parts.scheme == 'https' and parts.username is None and parts.password is None
+                 and parts.port in (443, None) and re.fullmatch(r'(?:[a-z0-9-]+\.)+[a-z]{2,63}', host)
+                 and not host.endswith(('.localhost', '.local'))
+                 and not any(ord(char) < 33 or ord(char) == 127 or char in '<>\\"' for char in url))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError('Enter a public HTTPS image URL without credentials.')
+    return {'url': url, 'alt': alt.strip()}
+
+
+def signature_image_html(image):
+    if not image:
+        return ''
+    url, alt = escape(image['url'], quote=True), escape(image['alt'], quote=True)
+    return f'<img src="{url}" alt="{alt}" width="160" referrerpolicy="no-referrer">'
+
+
 class EmailMarkup(HTMLParser):
     tags = {'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'a', 'ul', 'ol', 'li', 'blockquote', 'h2', 'h3'}
 
-    def __init__(self, render_text: Callable[[str], str]):
+    def __init__(self, render_text: Callable[[str], str], allow_signature_images=False):
         super().__init__()
         self.render_text = render_text
+        self.allow_signature_images = allow_signature_images
         self.parts = []
         self.open_tags = []
 
     def handle_starttag(self, tag, attrs):
+        if tag == 'img' and self.allow_signature_images:
+            attributes = dict(attrs)
+            self.parts.append(signature_image_html(signature_image_values({
+                'url':attributes.get('src') or '', 'alt':attributes.get('alt') or ''})))
+            return
         if tag not in self.tags:
             return
         if tag == 'br':
@@ -265,7 +300,7 @@ class EmailMarkup(HTMLParser):
         return ''.join(self.parts)
 
 
-def clean_email_bodies(bodies, count, render_text=lambda value: value):
+def clean_email_bodies(bodies, count, render_text=lambda value: value, *, allow_signature_images=False):
     if bodies is None:
         return None
     if not isinstance(bodies, list) or len(bodies) != count or any(
@@ -273,7 +308,7 @@ def clean_email_bodies(bodies, count, render_text=lambda value: value):
         raise ValueError('Formatted email bodies must match the sequence and be at most 16,000 characters each.')
     result = []
     for body in bodies:
-        parser = EmailMarkup(render_text)
+        parser = EmailMarkup(render_text, allow_signature_images)
         parser.feed(body)
         result.append(parser.output())
     return result
@@ -314,6 +349,13 @@ def queue(state, p, data, live, now, *, sender_override=None):
     signature_flags = signature_preferences(data.get('signature_enabled'), 1 + len(followups or []))
     signature = mailbox.get('signature', '')
     signature_html = mailbox.get('signature_html') or '<br>'.join(escape(line) for line in signature.splitlines())
+    image_markup = signature_image_html(mailbox.get('signature_image'))
+    if image_markup:
+        signature_html = (signature_html + '<br>' if signature_html else '') + image_markup
+    supplied_html = data.get('html_bodies')
+    if supplied_html is None and image_markup and followups is not None and any(signature_flags):
+        supplied_html = ['<p>' + escape(message).replace('\n', '<br>') + '</p>'
+                         for message in [first, *followups]]
     token = re.compile(r'\{\{\s*signature\s*\}\}', re.I)
 
     def signed(text, enabled, formatted=False):
@@ -321,6 +363,8 @@ def queue(state, p, data, live, now, *, sender_override=None):
         if token.search(text):
             if formatted:
                 inline = '<br>'.join(escape(line) for line in signature.splitlines())
+                if image_markup:
+                    inline = (inline + '<br>' if inline else '') + image_markup
                 return re.sub(r'(<p>\s*\{\{\s*signature\s*\}\}\s*</p>)|\{\{\s*signature\s*\}\}',
                               lambda match: (block if match[1] else inline) if enabled else '', text, flags=re.I)
             return token.sub(lambda _: block if enabled else '', text)
@@ -341,7 +385,7 @@ def queue(state, p, data, live, now, *, sender_override=None):
     if len(subject) > 200 or '\n' in subject or '\r' in subject or any(
             len(message) > 10000 for message in [first, followup, *(followups or [])]):
         raise ValueError('The personalized subject or message exceeds the allowed length.')
-    html_bodies = clean_email_bodies(data.get('html_bodies'), 1 + len(followups or []),
+    html_bodies = clean_email_bodies(supplied_html, 1 + len(followups or []),
                                    lambda text: personalize(state, p, text, keep_signature=True))
     if html_bodies:
         html_bodies = [signed(message, enabled, True) for message, enabled in zip(html_bodies, signature_flags)]

@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     lead = state['prospects'][0]
     lead.update(subject='A question for {{company}}', draft='Hello {{first_name}}',
                 followups=['Quick follow-up'], followup_delays=[3])
+    pipeline.connect_mailbox(state,'test@example.org',{'access_token':'fixture'})
     pipeline.save(state)
     for index in range(1, 65):
         pipeline.add(state, [dict(name=f'Prospect {index:02}', email=f'lead{index}@example.org',
@@ -38,12 +39,26 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     page.set_default_timeout(5000)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
+    image = 'https://example.org/logo.png'
+    page.route(image, lambda route: route.fulfill(path=str(Path('brand/logo-mark.png').resolve()),
+                                                content_type='image/png'))
+    page.goto(app.ORIGIN + '/#company/mailboxes')
+    page.locator('.mailbox-card > summary').click()
+    page.get_by_text('Signature image', exact=True).click()
+    page.get_by_label('Public HTTPS image URL').fill(image)
+    page.get_by_label('Image description').fill('Example company logo')
+    page.get_by_role('button', name='Save mailbox', exact=True).click()
+    page.get_by_text('Mailbox saved.', exact=True).wait_for()
     page.goto(app.ORIGIN + '/#lead/' + lead['id'])
     composer = page.locator('#lead-compose-panel')
     composer.get_by_role('textbox', name='Subject').fill('Hello from {{company}}')
     composer.get_by_role('button', name='Preview email').click()
     dialog = page.get_by_role('dialog')
     dialog.get_by_text('Hello from Example', exact=True).wait_for()
+    logo = dialog.get_by_role('img', name='Example company logo')
+    logo.wait_for()
+    logo.evaluate('(img) => img.decode()')
+    assert pipeline.load()['mailboxes']['test@example.org']['signature_image']['url'] == image
     dialog.get_by_role('button', name='Close', exact=True).click()
     page.get_by_role('button', name='Review & authorize', exact=True).click()
     review = page.locator('#send-review')
