@@ -59,7 +59,7 @@ def public(state, *, include_setup=True):
             'daily_send_attempts': real_attempts, 'scheduled_status':scheduled,
             'booking': {key: state.get('calendly', {}).get(key) for key in ('enabled', 'last_received')},
             'board_order': state.get('board_order', []),
-            'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': bool(os.getenv('HUNTER_API_KEY')) or mailbox_verifier.available(),
+            'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': mailbox_verifier.available(),
             'research': True, 'sandbox': os.getenv('LOOP_DRAFT_SANDBOX') == '1',
             'campaigns':onboarding.campaigns(state), 'microsoft':mail_transport.microsoft_ready(),
             'billing': {**view, **payments.options(state)}, 'onboarding':state.get('onboarding',{}),
@@ -164,15 +164,6 @@ def change(state, path, data):
                 if reviewed_draft != {key: prospect.get(key) for key in keys}:
                     raise ValueError('The saved draft has changed. Reload and review it again.')
             p.queue(state, prospect, data, LIVE, time.time())
-        elif path == '/api/verify' and not prospect['demo'] and prospect['status'] == 'Draft':
-            billing.allowance(state,'verification')
-            result = providers.verify_email(prospect['email'])
-            billing.spend(state,'verification')
-            prospect['verification'] = result
-            if result == 'opted_out':
-                p.apply_reply(prospect, 'Opted out')
-            elif result == 'invalid':
-                p.apply_reply(prospect, 'Bounced', 'Hunter reported this mailbox as invalid.')
         elif path == '/api/reply' and prospect['demo'] and prospect['sent']:
             reply = fields(data, ('reply',))['reply']
             p.apply_reply(prospect, p.classify(reply, data.get('bounce') is True), reply)
@@ -326,7 +317,9 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError('Invalid request.')
             path = urlsplit(self.path).path
-            if path == '/api/verify' and not os.getenv('HUNTER_API_KEY') and mailbox_verifier.available():
+            if path == '/api/verify':
+                if not mailbox_verifier.available():
+                    raise ValueError('Mailbox verification is unavailable. Configure Bouncer or the in-house checker.')
                 with workspace_lock():
                     state = p.load()
                     prospect = integrations.get_draft(state, data.get('id'))

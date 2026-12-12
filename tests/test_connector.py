@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.update(SALES_ORIGIN='https://loop.precisefect.com', LOOP_SESSION_KEY='test-only-session-key-has-enough-characters',
-                  HUNTER_API_KEY='mock', OPENAI_API_KEY='mock')
+                  OPENAI_API_KEY='mock')
 os.environ.pop('BRAVE_API_KEY', None)
 import hosted
 import connector
@@ -280,7 +280,7 @@ with tempfile.TemporaryDirectory() as scratch:
 
     lead = dict(name='Alex', company='Example', role='Director', email='ALEX@example.com',
                 source='https://example.com/team', email_source='https://example.com/team', signal='Education team')
-    with patch.dict(os.environ, {'HUNTER_API_KEY': ''}), patch.object(hosted.providers,'request') as request:
+    with patch.object(hosted.providers,'request') as request:
         assert rpc('import_prospects',{'prospects':[lead, {**lead, 'email':'invalid'}]},token)[1]['result']['isError']
         assert body(rpc('list_prospects',{},token)) == []
         imported = body(rpc('import_prospects',{'prospects':[lead, lead]},token))
@@ -289,7 +289,7 @@ with tempfile.TemporaryDirectory() as scratch:
         assert imported['duplicates'] == ['alex@example.com']
         assert body(rpc('list_prospects',{},other['access_token'])) == []
         request.assert_not_called()
-    with patch.dict(os.environ, {'HUNTER_API_KEY': '', 'BOUNCER_API_KEY': 'test-key'}):
+    with patch.dict(os.environ, {'BOUNCER_API_KEY': 'test-key'}):
         with patch.object(hosted.providers, 'request', return_value=(200, {'status':'deliverable'})) as request:
             imported_id = imported['imported'][0]['id']
             for _ in range(2):
@@ -300,14 +300,21 @@ with tempfile.TemporaryDirectory() as scratch:
             request.assert_called_once()
             assert request.call_args.args[0].startswith('https://api.usebouncer.com/v1/email/verify?')
             assert request.call_args.kwargs['headers'] == {'x-api-key':'test-key'}
-    mock_hunter=[
-        (200,{'data':[{'domain':'buyer.example.com'}]}),
-        (200,{'data':{'organization':'University','emails':[{'value':'buyer@buyer.example.com','first_name':'Jo','position':'Director','sources':[{'uri':'https://buyer.example.com/team'}]}]}}),
-        (200,{'data':{'status':'valid'}})]
-    with patch.object(hosted.providers,'request',side_effect=mock_hunter) as req:
-        prospects=body(rpc('find_prospects',{'count':1},token))
-        assert 'hunter.io/v2/discover' in req.call_args_list[0].args[0]
-    prospect=prospects[0]['id']
+    discovery_fixture = dict(name='Jo Example',company='University',role='Director',
+                             email='jo.example@buyer.example.com',signal='Public directory',
+                             source='https://buyer.example.com/team',email_source='https://buyer.example.com/team')
+    with patch.object(leadengine_adapter,'discover',return_value=[discovery_fixture]) as discover:
+        verification_before=body(rpc('get_credit_balance',{},token))['remaining']['verification']
+        preview=body(rpc('find_prospects',{'count':1},token))
+        assert preview['found']==preview['charged']==1
+        assert body(rpc('get_credit_balance',{},token))['remaining']['verification']==verification_before
+        assert len(body(rpc('list_prospects',{},token)))==1
+        discover.assert_called_once()
+    with patch.object(leadengine_adapter,'confirm_evidence'):
+        saved=body(rpc('import_public_lead_drafts',{'preview_id':preview['preview_id'],
+                       'candidate_ids':[preview['candidates'][0]['candidate_id']]},token))
+    assert saved['imported'][0]['verification']=='source'
+    prospect=saved['imported'][0]['id']
     assert body(rpc('list_prospects',{},other['access_token']))==[]
     assert rpc('get_sequence_context',{'prospect_id':prospect},other['access_token'])[1]['result']['isError']
     with patch.object(hosted.providers,'request',return_value=(200,{'status':'failed'})):
@@ -328,4 +335,4 @@ with tempfile.TemporaryDirectory() as scratch:
     assert call('/connectors/token',dict(client_id='loop-claude',grant_type='refresh_token',refresh_token=auth['refresh_token']),form=True)[0]==400
     assert body(rpc('list_prospects',{},other['access_token']))==[]
     server.shutdown()
-print('Passed both connector clients, PKCE, OAuth consent and token replay checks, tenant isolation, Hunter prospecting, draft save, shared app/ChatGPT/Claude credit gates and connector revocation.')
+print('Passed both connector clients, PKCE, OAuth consent and token replay checks, tenant isolation, LeadEngine prospecting, draft save, shared app/ChatGPT/Claude credit gates and connector revocation.')
