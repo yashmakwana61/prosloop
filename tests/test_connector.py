@@ -159,6 +159,21 @@ with tempfile.TemporaryDirectory() as scratch:
     assert rpc(send_scope,signature_args,chat_token)[1]['result']['isError']
     box=call('/api/state',cookie=settings_cookie)[1]['mailboxes'][0]
     assert box['signature_html']=='' and box['daily']==4
+    html_scope = 'update_email_signature_html'
+    html_args = dict(revision=updated['revision'],mailbox_id='sender@example.org',changes={
+        'signature_html':'<p onclick="x"><b>New signature</b><img src="https://example.org/unapproved.png"></p>',
+        'signature_image':{'url':'https://example.org/approved.png','alt':'Company logo'}
+    })
+    assert rpc(html_scope,html_args,chat_token)[0]==403
+    _, formatted = login('loop-chatgpt',settings_workspace,scopes=' '.join([connector.SCOPE,html_scope]))
+    formatted_token = formatted['access_token']
+    assert rpc(html_scope,{**html_args,'changes':{'signature_image':{'url':'data:image/png;base64,eA=='}}},formatted_token)[1]['result']['isError']
+    saved_html=body(rpc(html_scope,html_args,formatted_token))
+    assert saved_html['signature_html']=='<p><b>New signature</b></p>'
+    assert saved_html['signature']=='New signature'
+    assert saved_html['signature_image']['alt']=='Company logo'
+    assert rpc(html_scope,html_args,formatted_token)[1]['result']['isError']
+    updated=saved_html
     updated=body(rpc(profile_scope,dict(revision=updated['revision'],changes={'company':'Scoped company'}),chat_token))
     assert updated['profile']['company']=='Scoped company'
     _, claude_settings=login('loop-claude',settings_workspace,scopes=' '.join([connector.SCOPE,campaign_scope]))

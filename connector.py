@@ -23,7 +23,8 @@ SCOPE = 'loop:drafts'
 UPDATE_SCOPES = {
     'update_company_profile': 'Edit company profile fields',
     'update_campaign_settings': 'Edit campaign targeting and sending limits',
-    'update_email_signature': 'Replace the selected mailbox signature',
+    'update_email_signature': 'Replace the selected mailbox text signature',
+    'update_email_signature_html': 'Edit formatting or the image in the selected mailbox signature',
 }
 SCOPES = (SCOPE, *UPDATE_SCOPES)
 
@@ -125,6 +126,13 @@ TOOLS = [(key, text, schema(count={'type':'integer','minimum':1,'maximum':10}) i
     ('update_email_signature', 'Confirm the exact replacement with the user. Read the revision and mailbox ID from get_campaign_setup. Replace that mailbox signature with plain text. An empty signature clears it. Does not edit the mailbox name, sender selection, or sending limits.',
      schema(revision=STRING, mailbox_id=STRING, signature={'type':'string','maxLength':2000})),
 
+    ('update_email_signature_html', 'Confirm the exact signature edits with the user. Read the revision and mailbox ID from get_campaign_setup. Update only the supplied HTML, plain-text fallback, or signature image fields. Raw HTML image tags are removed. Use signature_image with a public HTTPS URL and optional alt text for a logo. Set its URL to an empty string to remove it. Does not edit sender selection or authorize email.',
+     schema(revision=STRING, mailbox_id=STRING, changes={'type':'object','additionalProperties':False,
+        'minProperties':1,'properties':{
+           'signature_html':{'type':'string','maxLength':16000},
+           'signature':{'type':'string','maxLength':2000},
+           'signature_image':{'type':'object','additionalProperties':False,'required':['url'],'properties':{
+               'url':{'type':'string','maxLength':2048},'alt':{'type':'string','maxLength':160}}}}})),
     ('find_prospects', 'Find and save verified B2B prospects using this workspace’s campaign criteria. New work emails use shared lead credits and paid checks use verification credits.', schema(count={'type':'integer','minimum':1,'maximum':20})),
     ('import_prospects', 'Save prospects you researched independently. Use only work emails explicitly published at email_source. No Hunter credits are used. Imports are drafts pending deliverability verification and cannot send email.',
      schema(prospects={'type':'array','minItems':1,'maxItems':20,'items':IMPORT_FIELDS})),
@@ -236,14 +244,22 @@ def dispatch(name, args):
         return view
     if name in UPDATE_SCOPES:
         campaign_setup.check_revision(state, args.get('revision'))
-        if name == 'update_email_signature':
+        if name in {'update_email_signature','update_email_signature_html'}:
             mailbox_id = args.get('mailbox_id')
             box = pipeline.mailboxes(state).get(mailbox_id) if isinstance(mailbox_id, str) else None
             if not box or box.get('removed') or not box.get('tokens'):
                 raise ValueError('Choose a connected mailbox ID from this workspace.')
-            signature = pipeline.signature_values(args.get('signature'))
-            box.update(signature=signature, signature_html='')
-            result = {'mailbox_id':mailbox_id, 'signature':signature}
+            if name == 'update_email_signature':
+                changes = {'signature':args.get('signature'), 'signature_html':''}
+            else:
+                changes = args.get('changes')
+                if not isinstance(changes, dict) or not changes or changes.keys() - {'signature','signature_html','signature_image'}:
+                    raise ValueError('Provide only explicit signature, signature_html, or signature_image edits.')
+                if 'signature_image' in changes and (not isinstance(changes['signature_image'], dict) or 'url' not in changes['signature_image']):
+                    raise ValueError('Provide a signature image URL. Use an empty URL to remove it.')
+            values = pipeline.signature_settings(box,changes)
+            box.update(values)
+            result = {'mailbox_id':mailbox_id, **values}
         else:
             changes = args.get('changes')
             if not isinstance(changes, dict) or not changes:

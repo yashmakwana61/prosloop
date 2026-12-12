@@ -243,6 +243,17 @@ def signature_image_values(image):
     return {'url': url, 'alt': alt.strip()}
 
 
+def signature_settings(mailbox, changes):
+    text = signature_values(changes.get('signature', mailbox.get('signature', '')))
+    html_body = changes.get('signature_html', mailbox.get('signature_html', ''))
+    markup = clean_email_bodies([html_body], 1)[0]
+    if not text and markup and 'signature_html' in changes and 'signature' not in changes:
+        raise ValueError('Add a plain-text signature fallback with the HTML.')
+    image = (signature_image_values(changes['signature_image']) if 'signature_image' in changes
+             else mailbox.get('signature_image', {}))
+    return {'signature':text, 'signature_html':markup if text else '', 'signature_image':image}
+
+
 def signature_image_html(image):
     if not image:
         return ''
