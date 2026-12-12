@@ -23,6 +23,10 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     lead.update(subject='A question for {{company}}', draft='Hello {{first_name}}',
                 followups=['Quick follow-up'], followup_delays=[3])
     pipeline.save(state)
+    for index in range(1, 65):
+        pipeline.add(state, [dict(name=f'Prospect {index:02}', email=f'lead{index}@example.org',
+                                  company='Example', role='Founder', signal='', demo=False)])
+    pipeline.save(state)
     server = app.ThreadingHTTPServer(('127.0.0.1', 0), app.Handler)
     app.HOST = f'127.0.0.1:{server.server_port}'
     app.ORIGIN = f'http://{app.HOST}'
@@ -67,6 +71,29 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
             page.get_by_label('Sequence step', exact=True).select_option('1')
             composer.get_by_role('heading', name='Follow-up 1', exact=True).wait_for()
     assert not errors, errors
+    page.goto(app.ORIGIN + '/#pipeline')
+    table = page.get_by_role('table', name='Prospect pipeline')
+    range_label = page.locator('#pipeline-page-range')
+    range_label.get_by_text('1–25 of 65', exact=False).wait_for()
+    assert table.get_by_role('checkbox').count() == 25
+    assert not page.get_by_role('button', name='Kanban').count()
+    table.get_by_role('checkbox').first.check()
+    page.get_by_role('button', name='Next page').click()
+    range_label.get_by_text('26–50 of 65', exact=False).wait_for()
+    table.get_by_role('checkbox').first.check()
+    page.get_by_text('2 selected · 1 off this page', exact=True).wait_for()
+    page.get_by_role('button', name='Next page').click()
+    range_label.get_by_text('51–65 of 65', exact=False).wait_for()
+    assert table.get_by_role('checkbox').count() == 15
+    assert page.get_by_role('button', name='Next page').is_disabled()
+    page.get_by_label('Rows per page').select_option('50')
+    range_label.get_by_text('1–50 of 65', exact=False).wait_for()
+    page.get_by_label('Group by').select_option('company')
+    table.get_by_text('Example · 65', exact=True).wait_for()
+    page.get_by_label('Search leads').fill('Prospect 64')
+    range_label.get_by_text('1–1 of 1', exact=False).wait_for()
+    assert table.get_by_role('checkbox').count() == 1
+    assert not errors, errors
     browser.close()
     server.shutdown()
-print('Passed sequence editing, personalization preview, review, saving, Activity, light and dark layouts, and no queued sends.')
+print('Passed sequence workspace, list pagination, cross-page selection, grouping, and search.')

@@ -13,6 +13,8 @@ let leadView;
 let mailboxViewVersion = '';
 let pipelineFilter = 'all';
 let visibleLeadIds = [];
+let matchingLeadIds = [];
+let pipelinePage = 1;
 const bulkIds = new Set();
 const audienceFields = [['industry', 'Industries'], ['company_size', 'Company size'],
   ['roles', 'Buyer titles'], ['keywords', 'Buying signals or keywords']];
@@ -51,6 +53,8 @@ function screen() {
     $('#detail-title').focus();
   } else if (!selectedId && previous) {
     $('#detail-content').replaceChildren();
+    const rowIndex = matchingLeadIds.indexOf(previous);
+    if (rowIndex >= 0) pipelinePage = Math.floor(rowIndex / Number(pageSizeControl.value)) + 1;
     renderPipeline(state.prospects, true);
     document.getElementById('prospect-' + previous)?.focus();
   }
@@ -371,11 +375,6 @@ const pipelineViews = {
   stopped: p => statusClass(p.status) === 'stopped',
 };
 
-let pipelineView = 'list';
-let boardDrag = null;
-const manualOutcomes = ['Meeting booked', 'Rejected', 'Opted out', 'Bounced'];
-let listGrouping = 'none';
-let boardGrouping = 'status';
 const groupControl = $('#pipeline-group');
 const verificationControl = $('#pipeline-verification');
 const searchControl = $('#pipeline-search');
@@ -384,27 +383,22 @@ const verificationKey = p => p.demo ? 'sample' : p.verification === 'valid' ? 'v
 const pipelineStages = ['Draft', 'Queued', 'Waiting', 'Reply to review', 'Meeting booked',
   'Delivery needs review', 'Opted out', 'Rejected', 'Bounced', 'Cap reached'];
 
+const pageSizeControl = $('#pipeline-page-size');
 function refreshPipeline() {
+  pipelinePage = 1;
   if (state) renderPipeline(state.prospects, true);
 }
-for (const button of document.querySelectorAll('[data-view]')) {
-  button.addEventListener('click', () => {
-    pipelineView = button.dataset.view;
-    for (const choice of document.querySelectorAll('[data-view]')) {
-      choice.setAttribute('aria-pressed', String(choice === button));
-    }
-    groupControl.options[0].disabled = pipelineView === 'kanban';
-    groupControl.value = pipelineView === 'kanban' ? boardGrouping : listGrouping;
-    refreshPipeline();
-  });
+function changePipelinePage(offset) {
+  if (!state) return;
+  pipelinePage += offset;
+  renderPipeline(state.prospects, true);
 }
-groupControl.addEventListener('change', () => {
-  if (pipelineView === 'kanban') boardGrouping = groupControl.value;
-  else listGrouping = groupControl.value;
-  refreshPipeline();
-});
+groupControl.addEventListener('change', refreshPipeline);
 verificationControl.addEventListener('change', refreshPipeline);
 searchControl.addEventListener('input', refreshPipeline);
+pageSizeControl.addEventListener('change', refreshPipeline);
+$('#pipeline-page-prev').onclick = () => changePipelinePage(-1);
+$('#pipeline-page-next').onclick = () => changePipelinePage(1);
 
 function setPipelineFilter(filter) {
   pipelineFilter = filter;
@@ -434,7 +428,7 @@ function selectProspect(id) {
 }
 
 function renderLeadNavigation() {
-  const ids = visibleLeadIds.includes(selectedId) ? visibleLeadIds : state.prospects.map(row => row.id);
+  const ids = matchingLeadIds.includes(selectedId) ? matchingLeadIds : state.prospects.map(row => row.id);
   const index = ids.indexOf(selectedId);
   for (const [selector, offset] of [['#lead-prev', -1], ['#lead-next', 1]]) {
     const button = $(selector);
@@ -447,7 +441,7 @@ function renderLeadNavigation() {
 function renderBulk() {
   const hiddenCount = [...bulkIds].filter(id => !visibleLeadIds.includes(id)).length;
   $('#pipeline-bulk').hidden = !visibleLeadIds.length && !bulkIds.size;
-  $('#bulk-count').textContent = bulkIds.size + ' selected' + (hiddenCount ? ' · ' + hiddenCount + ' hidden by filters' : '');
+  $('#bulk-count').textContent = bulkIds.size + ' selected' + (hiddenCount ? ' · ' + hiddenCount + ' off this page' : '');
   $('#bulk-select-visible').disabled = !visibleLeadIds.some(id => !bulkIds.has(id)) || bulkIds.size >= 100;
   $('#bulk-clear').disabled = !bulkIds.size;
   $('#bulk-apply').disabled = !bulkIds.size || !$('#bulk-action').value;
@@ -511,7 +505,7 @@ function renderPipeline(rows, force = false) {
   const focusId = container.contains(document.activeElement) ? document.activeElement.id : '';
   const edited = $('#detail-content form[data-edited]');
   const focusedDetails = $('#detail-content').contains(document.activeElement);
-  if (!force && !busy && (focusId || edited || focusedDetails || boardDrag)) return;
+  if (!force && !busy && (focusId || edited || focusedDetails)) return;
 
   const total = rows.length;
   const known = new Set(rows.map(row => row.id));
@@ -527,14 +521,24 @@ function renderPipeline(rows, force = false) {
   const count = rows.length === total ? String(total) : rows.length + ' of ' + total;
   $('#pipeline-count').textContent = count + (total === 1 ? ' prospect' : ' prospects');
 
+  const groups = groupProspects(rows, groupControl.value);
+  matchingLeadIds = groups.flatMap(([, group]) => group.map(row => row.id));
+  const size = Number(pageSizeControl.value);
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  pipelinePage = Math.max(1, Math.min(pipelinePage, pages));
+  const start = (pipelinePage - 1) * size;
+  const end = Math.min(start + size, rows.length);
+  $('.pipeline-pagination').hidden = !rows.length;
+  $('#pipeline-page-range').textContent = rows.length ? (start + 1) + '–' + end + ' of ' + rows.length +
+    ' · Page ' + pipelinePage + ' of ' + pages : '';
+  $('#pipeline-page-prev').disabled = pipelinePage === 1;
+  $('#pipeline-page-next').disabled = pipelinePage === pages;
   if (rows.length) {
-    if (pipelineView === 'kanban') {
-      const ranks = new Map((state.board_order || []).map((id, index) => [id, index]));
-      rows.sort((a, b) => (ranks.get(a.id) ?? Infinity) - (ranks.get(b.id) ?? Infinity));
-    }
-    const groups = groupProspects(rows, groupControl.value);
-    visibleLeadIds = groups.flatMap(([, group]) => group.map(row => row.id));
-    const view = pipelineView === 'kanban' ? renderBoard(groups) : renderList(groups);
+    const pageIds = new Set(matchingLeadIds.slice(start, end));
+    visibleLeadIds = [...pageIds];
+    const pageGroups = groups.map(([name, group]) => [name, group.filter(row => pageIds.has(row.id)), group.length])
+      .filter(([, group]) => group.length);
+    const view = renderList(pageGroups);
     const scrollLeft = container.firstElementChild?.className === view.className ? container.firstElementChild.scrollLeft : 0;
     container.replaceChildren(view);
     view.scrollLeft = scrollLeft;
@@ -564,9 +568,6 @@ function renderPipeline(rows, force = false) {
 function groupProspects(rows, grouping) {
   if (grouping === 'none') return [['', rows]];
   const groups = new Map();
-  if (pipelineView === 'kanban' && grouping === 'status' && pipelineFilter === 'all') {
-    for (const label of manualOutcomes) groups.set(label, [label, []]);
-  }
   for (const prospect of rows) {
     const label = grouping === 'company' ? prospect.company.trim() || 'No company' :
       grouping === 'verification' ? verificationLabels[verificationKey(prospect)] : prospect.status;
@@ -579,8 +580,8 @@ function groupProspects(rows, grouping) {
   return [...groups.values()].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-function prospectButton(p, card = false) {
-  const button = el('button', undefined, card ? 'prospect-button board-card' : 'prospect-button');
+function prospectButton(p) {
+  const button = el('button', undefined, 'prospect-button');
   button.type = 'button';
   button.id = 'prospect-' + p.id;
   button.setAttribute('aria-controls', 'lead');
@@ -617,10 +618,10 @@ function renderList(groups) {
     label.scope = 'col';
     headings.append(label);
   }
-  for (const [name, rows] of groups) {
+  for (const [name, rows, total] of groups) {
     const body = table.createTBody();
     if (name) {
-      const heading = el('th', name + ' · ' + rows.length, 'pipeline-group-heading');
+      const heading = el('th', name + ' · ' + total, 'pipeline-group-heading');
       heading.scope = 'rowgroup';
       heading.colSpan = 6;
       body.insertRow().append(heading);
@@ -639,129 +640,6 @@ function renderList(groups) {
   }
   scroll.append(table);
   return scroll;
-}
-
-function renderBoard(groups) {
-  const board = el('div', undefined, 'pipeline-board');
-  for (const [name, rows] of groups) {
-    const column = el('section', undefined, 'board-column');
-    column.dataset.boardGroup = name;
-    column.dataset.lastCard = rows.at(-1)?.id || '';
-    if (groupControl.value === 'status') column.dataset.stage = statusClass(name);
-    const title = el('h3', name);
-    title.append(el('span', rows.length, 'board-count'));
-    const list = el('ul');
-    if (!rows.length) list.append(el('li', 'No prospects', 'board-empty'));
-    for (const [index, p] of rows.entries()) {
-      const item = el('li');
-      item.dataset.boardId = p.id;
-      const card = prospectButton(p, true);
-      card.setAttribute('aria-keyshortcuts', 'Alt+ArrowUp Alt+ArrowDown');
-      const grip = el('span', '⠿', 'card-grip');
-      grip.setAttribute('aria-hidden', 'true');
-      grip.title = 'Drag card';
-      card.append(grip);
-      bindCardDrag(grip, card, p, name, board);
-      card.addEventListener('keydown', async event => {
-        if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
-        event.preventDefault();
-        const after = event.key === 'ArrowDown';
-        const target = rows[index + (after ? 1 : -1)];
-        if (target) {
-          await action('board-move', {id:p.id, status:p.status, anchor:target.id, after}, 'Card reordered.');
-          document.getElementById(card.id)?.focus();
-        }
-      });
-      const metadata = el('span', undefined, 'board-card-meta');
-      metadata.append(el('span', p.status, 'pill ' + statusClass(p.status)), el('small', nextAction(p)));
-      card.append(metadata);
-      item.append(selectLeadCheckbox(p), card);
-      list.append(item);
-    }
-    column.append(title, list);
-    board.append(column);
-  }
-  return board;
-}
-
-function bindCardDrag(grip, card, prospect, group, board) {
-  let preview = null;
-  let marker = null;
-  let suppressClick = false;
-  const targetAt = event => {
-    const target = document.elementFromPoint(event.clientX, event.clientY);
-    const column = target?.closest('[data-board-group]');
-    if (!column || !board.contains(column) || !canDrop(column.dataset.boardGroup)) return null;
-    return {column, item: target.closest('[data-board-id]')};
-  };
-  card.addEventListener('click', event => {
-    if (suppressClick && event.detail || grip.contains(event.target)) event.stopImmediatePropagation();
-    suppressClick = false;
-  }, true);
-  card.addEventListener('pointerdown', event => {
-    if (event.button !== 0 || boardDrag || busy) return;
-    suppressClick = false;
-    if (event.pointerType === 'touch' && !grip.contains(event.target)) return;
-    card.setPointerCapture(event.pointerId);
-    boardDrag = {prospect, group, pointer:event.pointerId, x:event.clientX, y:event.clientY};
-  });
-  card.addEventListener('pointermove', event => {
-    if (boardDrag?.pointer !== event.pointerId || !moved(event)) return;
-    if (!preview) {
-      preview = el('div', undefined, 'card-drag-preview');
-      preview.setAttribute('aria-hidden', 'true');
-      preview.append(el('strong', prospect.name), el('small', prospect.company));
-      document.body.append(preview);
-      card.classList.add('is-dragging');
-    }
-    preview.style.left = event.clientX + 'px';
-    preview.style.top = event.clientY + 'px';
-    const drop = targetAt(event);
-    board.querySelector('.drop-target')?.classList.remove('drop-target');
-    marker?.classList.remove('drop-before', 'drop-after');
-    marker = drop?.item?.dataset.boardId === prospect.id ? null : drop?.item;
-    drop?.column.classList.add('drop-target');
-    if (marker) marker.classList.add(isAfter(marker, event) ? 'drop-after' : 'drop-before');
-  });
-  card.addEventListener('pointerup', event => {
-    if (boardDrag?.pointer !== event.pointerId) return;
-    suppressClick = Boolean(preview) || moved(event);
-    const drop = suppressClick ? targetAt(event) : null;
-    clear();
-    if (!drop) return;
-    const {column, item} = drop;
-    const targetGroup = column.dataset.boardGroup;
-    const anchor = item?.dataset.boardId || column.dataset.lastCard || null;
-    if (anchor === prospect.id) return;
-    const after = !item || isAfter(item, event);
-    const category = group === targetGroup ? null : targetGroup;
-    if (category && !window.confirm(`Record “${category}” for ${prospect.name}? This stops any remaining follow-ups.`)) return;
-    action('board-move', {id:prospect.id, status:prospect.status, anchor, after, category},
-      category ? 'Outcome recorded.' : 'Card reordered.');
-  });
-  card.addEventListener('lostpointercapture', event => {
-    if (boardDrag?.pointer === event.pointerId) clear();
-  });
-  const moved = event => Math.hypot(event.clientX - boardDrag.x, event.clientY - boardDrag.y) >= 5;
-  function isAfter(item, event) {
-    const bounds = item.getBoundingClientRect();
-    return event.clientY > bounds.top + bounds.height / 2;
-  }
-  function clear() {
-    boardDrag = null;
-    preview?.remove();
-    preview = null;
-    marker?.classList.remove('drop-before', 'drop-after');
-    marker = null;
-    card.classList.remove('is-dragging');
-    board.querySelector('.drop-target')?.classList.remove('drop-target');
-  }
-}
-
-function canDrop(target) {
-  return Boolean(boardDrag && (boardDrag.group === target ||
-    (groupControl.value === 'status' && manualOutcomes.includes(target) &&
-      !manualOutcomes.includes(boardDrag.prospect.status))));
 }
 
 function sequenceEditor(p, editable, form) {
@@ -1682,13 +1560,13 @@ document.querySelectorAll('#research,.find-leads').forEach(b => b.onclick = open
 
 $('#chat-sequences').onclick = () => {
   const {body,button,note,dialog} = workflow('Generate sequences with ChatGPT');
-  const rows = state.prospects.filter(p => p.status === 'Draft' && !p.demo && visibleLeadIds.includes(p.id) && (!bulkIds.size || bulkIds.has(p.id)));
+  const rows = state.prospects.filter(p => p.status === 'Draft' && !p.demo && (bulkIds.size ? bulkIds.has(p.id) : visibleLeadIds.includes(p.id)));
   if (!rows.length || rows.length > 20) {
-    body.append(el('p','Select 1–20 visible, non-sample drafts in Pipeline and try again.'));
+    body.append(el('p','Select 1–20 non-sample drafts in Pipeline and try again.'));
     return;
   }
   const connector = state.sandbox ? 'ProsLoop Sandbox' : 'ProsLoop';
-  body.append(el('p',(bulkIds.size ? 'Selected' : 'Visible') + ' drafts · ' + rows.length + ' · ' + rows.map(p => p.name).join(', ')),
+  body.append(el('p',(bulkIds.size ? 'Selected' : 'On-page') + ' drafts · ' + rows.length + ' · ' + rows.map(p => p.name).join(', ')),
     el('p','Connect ' + connector + ' in ChatGPT. Paste the prompt, send it, then return here to review. Saving replaces the existing sequence for each listed draft.'));
   const prompt = el('textarea');
   prompt.rows = 10;
