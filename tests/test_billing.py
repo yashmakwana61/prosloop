@@ -87,6 +87,10 @@ with tempfile.TemporaryDirectory() as folder:
         assert action()==action() and provider.call_count==2
         assert billing.plan_name(state)=='Free'
         notes=provider.call_args.args[1]['notes']
+        assert payments.options(state)['pending_checkouts'][0]['id']=='sub_1'
+        provider.side_effect=[dict(status='active',paid_count=1)]
+        assert 'waiting for verified' in payments.action(state,'/api/billing/status',{'id':'sub_1'})['message']
+        assert billing.plan_name(state)=='Free'
         sub=dict(id='sub_1',notes=notes,plan_id='plan_1',current_start=now,current_end=now+30*86400)
         payment=dict(id='pay_1',amount=1900,status='captured',currency='USD',created_at=now)
         charge=lambda:event('subscription.charged',dict(subscription=sub,payment=payment))

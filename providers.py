@@ -16,6 +16,14 @@ TOKEN = 'https://oauth2.googleapis.com/token'
 SCOPES = ['https://www.googleapis.com/auth/gmail.' + name for name in ('readonly', 'send')]
 
 
+class ProviderError(RuntimeError):
+    def __init__(self, host, status, code=None):
+        super().__init__(f'{host} returned HTTP {status}')
+        self.host = host
+        self.status = status
+        self.code = code
+
+
 def request(url, data=None, headers=None, form=False, timeout=24):
     headers = dict(headers or {})
     if data is not None:
@@ -25,7 +33,16 @@ def request(url, data=None, headers=None, form=False, timeout=24):
         with urlopen(Request(url, data, headers), timeout=timeout) as response:
             return response.status, json.load(response)
     except HTTPError as error:
-        raise RuntimeError(f'{urlsplit(url).hostname} returned HTTP {error.code}') from None
+        host = urlsplit(url).hostname
+        code = None
+        if host == 'oauth2.googleapis.com':
+            try:
+                value = json.loads(error.read(4096)).get('error')
+                if value in ('invalid_grant', 'invalid_client', 'unauthorized_client'):
+                    code = value
+            except (OSError, ValueError, AttributeError):
+                pass
+        raise ProviderError(host, error.code, code) from None
     except (OSError, ValueError):
         raise RuntimeError(f'{urlsplit(url).hostname} did not return a usable response') from None
 

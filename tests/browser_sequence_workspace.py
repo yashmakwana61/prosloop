@@ -4,6 +4,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 from playwright.sync_api import sync_playwright
 
@@ -13,6 +14,7 @@ import pipeline
 
 
 with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright:
+    os.environ['HUNTER_API_KEY'] = 'fixture'
     os.environ['SALES_DB'] = str(Path(directory) / 'sequence.sqlite3')
     state = pipeline.load()
     state['profile'] = dict(company='Example', website='https://example.org',
@@ -82,6 +84,14 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     range_label.get_by_text('26–50 of 65', exact=False).wait_for()
     table.get_by_role('checkbox').first.check()
     page.get_by_text('2 selected · 1 off this page', exact=True).wait_for()
+    page.get_by_label('Bulk action').select_option('Verify mailboxes')
+    page.get_by_role('button', name='Apply', exact=True).click()
+    with patch.object(app.providers, 'verify_email', return_value='valid') as verify:
+        page.get_by_role('dialog').get_by_role('button', name='Verify 2 mailboxes').click()
+        page.get_by_text('Verification finished.', exact=False).wait_for()
+        assert verify.call_count == 2
+    page.get_by_role('dialog').get_by_role('button', name='Close', exact=True).click()
+    assert sum(row.get('verification') == 'valid' for row in pipeline.load()['prospects']) == 2
     page.get_by_role('button', name='Next page').click()
     range_label.get_by_text('51–65 of 65', exact=False).wait_for()
     assert table.get_by_role('checkbox').count() == 15

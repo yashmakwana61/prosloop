@@ -73,6 +73,21 @@ with tempfile.TemporaryDirectory() as scratch:
         state['prospects'] = [lead, booking_lead]
         p.save(state)
 
+        with patch.object(providers, 'send') as unexpected_send:
+            pending = p.load()
+            row = pending['prospects'][0]
+            p.queue(pending, row, message(), True, now)
+            box = pending['mailboxes'][row['approved_sender']]
+            with patch.object(p, 'sync', side_effect=providers.ProviderError('gmail.googleapis.com', 503)):
+                p.tick(pending, True, now)
+            assert box['sync_issue'] == 'delayed' and row['status'] == 'Queued'
+            assert 'retrying' in p.sending_blocker(pending, row, True, {}, 0, 100, now)
+            with patch.object(p, 'get_token', side_effect=providers.ProviderError('oauth2.googleapis.com', 400, 'invalid_grant')):
+                p.tick(pending, True, now)
+            assert box['sync_issue'] == 'reauthorize' and row['status'] == 'Queued'
+            assert 'Reconnect' in p.sending_blocker(pending, row, True, {}, 0, 100, now)
+            assert not unexpected_send.called
+        p.save(state)
         with patch.object(providers, 'send', return_value={'threadId':'test-thread'}) as send:
             status, result = call('/api/test-send', dict(message(), id=lead['id'], mailbox=first['email'],
                 html_bodies=message()['html_bodies'][:1], signature_enabled=[True],
