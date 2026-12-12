@@ -54,7 +54,7 @@ function drawBilling(){
   const overview=el('div',undefined,'panel plan-summary');
   overview.append(el('h2',v.name+' · '+v.status),
     el('p',v.name==='Free'?'75 credits unlock each month, up to 900 per year. Unused free credits expire '+when(v.anniversary)+'.':
-    v.until?'Paid through '+when(v.until)+' · '+v.cycle:'Account plan'),
+    v.status==='complimentary'?'Complimentary Growth access · No subscription charge':v.until?'Paid through '+when(v.until)+' · '+v.cycle:'Account plan'),
     el('p','Next monthly allocation · '+when(v.refresh)+' UTC. Purchased credits remaining · '+v.packs,'hint'));
   const bars=el('div',undefined,'usage-bars');
   for(const [key,label] of Object.entries({research:'LeadEngine',verification:'Paid verification',ai:'AI sequences',emails:'Send attempts',mailboxes:'Mailboxes'})){
@@ -118,7 +118,7 @@ function drawBilling(){
   const packs=el('div',undefined,'actions');
   for(const [count,price] of Object.entries(v.packs)){
     const b=control(count+' leads · $'+price,()=>pay('checkout',{pack:Number(count)}));
-    b.disabled=!v.checkout;packs.append(b);
+    b.disabled=!v.checkout || v.status==='complimentary';packs.append(b);
   }
   root.append(el('h2','One-time credit packs'),packs,el('h2','Billing history'));
   if(v.pending_checkouts.length){

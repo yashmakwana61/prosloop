@@ -47,6 +47,8 @@ def ledger():
 
 
 def plan_name(state):
+    if state.get('complimentary_growth') is True:
+        return 'Growth'
     sub = state.get('subscription', {})
     if sub.get('mode') and sub['mode']!=os.getenv('RAZORPAY_MODE','test'):
         return 'Free'
@@ -63,7 +65,8 @@ def balance(state, db, history=False):
     anchor = db.execute('SELECT anchor FROM meter').fetchone()[0]
     name = plan_name(state)
     free = name == 'Free'
-    start = anchor if free else state.get('subscription',{}).get('start',anchor)
+    complimentary = state.get('complimentary_growth') is True
+    start = anchor if free or complimentary else state.get('subscription',{}).get('start',anchor)
     n = period(start, now)
     month = str(shift(start,n))
     year = 'year-'+str(shift(anchor, n-n%12)) if free else month
@@ -81,8 +84,8 @@ def balance(state, db, history=False):
     sub = state.get('subscription',{})
     result = dict(name=name, limits=limits, used=used, remaining=remaining, packs=max(0,packs),
                   refresh=shift(start,n+1), anniversary=shift(anchor,12*(1+period(anchor,now)//12)),
-                  status=sub.get('status','active') if sub.get('until',0)>now else ('expired' if sub.get('until') else 'active'),
-                  until=sub.get('until'), cycle=sub.get('cycle'), month=month, research_bucket=year)
+                  status='complimentary' if complimentary else (sub.get('status','active') if sub.get('until',0)>now else ('expired' if sub.get('until') else 'active')),
+                  until=None if complimentary else sub.get('until'), cycle=None if complimentary else sub.get('cycle'), month=month, research_bucket=year)
     if history:
         result['history'] = [dict(at=a,kind=k,units=u) for a,k,u in db.execute(
             "SELECT at,kind,units FROM charges WHERE kind!='search' ORDER BY id DESC LIMIT 40")]

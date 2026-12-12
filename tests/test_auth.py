@@ -55,7 +55,9 @@ with tempfile.TemporaryDirectory() as scratch:
 
     assert call('/api/state')[0] == 401
     assert call('/oauth/callback?state=bad&code=bad')[0] == 400
-    google_cookie=google('/login')
+    with patch.dict(os.environ, {'LOOP_OWNER_GOOGLE_EMAIL':'google@example.com'}):
+        google_cookie=google('/login')
+    assert json.loads(call('/api/state',google_cookie)[1])['billing']['status'] == 'complimentary'
     assert json.loads(call('/api/state',google_cookie)[1])['sender'] == ''
     google_connected=google('/login?gmail=1', with_gmail=True)
     assert json.loads(call('/api/state',google_connected)[1])['sender'] == 'google@example.com'
@@ -76,6 +78,7 @@ with tempfile.TemporaryDirectory() as scratch:
     email_cookie=headers['Set-Cookie'].split(';')[0]
     assert call('/login/email',data=dict(email=email,password=password))[0] == 303
     assert json.loads(call('/api/state',email_cookie)[1])['sender'] == ''
+    assert json.loads(call('/api/state',email_cookie)[1])['billing']['name'] == 'Free'
     assert call('/api/state',email_cookie+'x')[0] == 401
 
     with patch.object(hosted.accounts,'apple_ready',return_value=True), patch.object(
