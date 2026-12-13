@@ -109,4 +109,40 @@ with tempfile.TemporaryDirectory() as scratch:
         assert send.call_count == 1
         assert 'Edited after review' in send.call_args.args[4]
     pipeline.DATABASE.reset(context)
+with tempfile.TemporaryDirectory() as scratch:
+    context = pipeline.DATABASE.set(Path(scratch) / 'rotation.sqlite3')
+    try:
+        state = pipeline.load()
+        app.change(state, '/api/profile', {'website':'https://example.org','company':'Example',
+                   'profile':'Automation','market':'Founders'})
+        app.change(state, '/api/campaign', {'geo':'UK','count':5,'daily':10,'cap':0})
+        senders = ['first@example.org','second@example.org']
+        for number, sender in enumerate(senders):
+            box = pipeline.connect_mailbox(state,sender,{'refresh_token':'fake'})
+            box.update(daily=5,signature=f'Signature {number}')
+        app.change(state,'/api/sending',{'mode':'rotate','accounts':senders})
+        pipeline.add(state,[dict(email=f'lead{n}@example.org',name=f'Lead {n}',company='Example',
+                                role='Founder',signal='',verification='valid',demo=False) for n in range(4)])
+        rows = state['prospects']
+        assert [row['draft_sender'] for row in rows] == senders * 2
+        assert all(row['status']=='Draft' and row['due'] is None for row in rows)
+        pipeline.save(state)
+        state = pipeline.load()
+        campaign_setup.save(state,{'revision':campaign_setup.revision(state),
+                                    'changes':{'prospects':[row['id'] for row in rows]}})
+        with patch.object(providers,'send') as send:
+            review = campaign_setup.review(state,True)
+            assert [row['sender'] for row in review['prospects']] == senders * 2
+            assert 'Signature 1' in review['prospects'][1]['messages'][0]
+            token = review['review_token']
+            pipeline.mailboxes(state)[senders[1]]['paused'] = True
+            expect_error(lambda: campaign_setup.authorize(state,{'review_token':token},True),'review it again')
+            pipeline.mailboxes(state)[senders[1]]['paused'] = False
+            campaign_setup.authorize(state,{'review_token':token},True)
+            assert [row['approved_sender'] for row in state['prospects']] == senders * 2
+            assert all(row['status']=='Queued' for row in state['prospects'])
+            assert not send.called and not state['attempts']
+    finally:
+        pipeline.DATABASE.reset(context)
+
 print('Passed new and resumed setup, workspace validation, MCP drafts, Gmail blocker, stale approval, and mock sending retry.')

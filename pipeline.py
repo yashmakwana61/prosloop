@@ -127,11 +127,10 @@ def sending_settings(state):
     return state.get('sending', {'mode': 'single', 'accounts': accounts[:1]})
 
 
-def selected_mailbox(state):
+def selected_mailbox(state, assignments=()):
     boxes = mailboxes(state)
     selected = sending_settings(state)
-    eligible = [key for key in selected['accounts'] if key in boxes and billing.mailbox_allowed(state,key) and boxes[key].get('tokens')
-                and not (boxes[key].get('paused') or boxes[key].get('error'))]
+    eligible = [key for key in selected['accounts'] if key in boxes and available_sender(state, key)]
     if not eligible:
         return ''
     if selected['mode'] == 'single':
@@ -140,10 +139,28 @@ def selected_mailbox(state):
     eligible = [key for key in eligible if usage.get(key, 0) < boxes[key]['daily']] or eligible
     assigned = {key: 0 for key in eligible}
     for prospect in state['prospects']:
-        key = prospect.get('approved_sender', '').lower()
+        key = (prospect.get('approved_sender') or prospect.get('draft_sender', '')).lower()
         if key in assigned and not prospect.get('demo'):
             assigned[key] += 1
+    for key in assignments:
+        if key in assigned:
+            assigned[key] += 1
     return min(eligible, key=lambda key: assigned[key] / boxes[key]['daily'])
+
+
+def available_sender(state, key):
+    box = mailboxes(state).get(key, {})
+    return (bool(box.get('tokens')) and billing.mailbox_allowed(state, key)
+            and not any(box.get(flag) for flag in ('paused', 'error', 'removed', 'sync_issue')))
+
+
+def draft_sender(state, row, assignments=()):
+    settings = sending_settings(state)
+    if settings['mode'] == 'rotate':
+        key = row.get('draft_sender')
+        if key in settings['accounts'] and available_sender(state, key):
+            return key
+    return selected_mailbox(state, assignments)
 
 
 def daily_usage(state, date):
@@ -176,6 +193,8 @@ def add(state, prospects):
         p.update(campaign_id=state.get('campaign_id','main'),id=secrets.token_hex(8), status='Draft', due=None, sent=0, seen=[], reply='',
                  subject='', draft='', followup='', cap=None)
         p['subject'], p['draft'], p['followup'] = draft(p, state['profile'])
+        if not p['demo'] and sending_settings(state)['mode'] == 'rotate':
+            p['draft_sender'] = selected_mailbox(state)
         state['prospects'].append(p)
 
 
@@ -376,7 +395,7 @@ def queue(state, p, data, live, now, *, sender_override=None):
         raise ValueError('Only a draft can be authorized.')
     if not p['demo'] and p.get('verification') != 'valid':
         raise ValueError('Verify mailbox deliverability before authorizing a real sequence.')
-    sender_key = selected_mailbox(state) if sender_override is None else sender_override
+    sender_key = draft_sender(state, p) if sender_override is None else sender_override
     if not p['demo'] and not (live and sender_key):
         raise ValueError('Choose a connected Gmail mailbox and enable live mode before authorizing a real sequence.')
     if not p['demo'] and 'expected_sender' in data and data['expected_sender'] != sender_key:
