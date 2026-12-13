@@ -1358,7 +1358,7 @@ function prospectDetail(p) {
         }
         if (draft.followups.length > Number(cap)) blocker('Reduce the number of follow-ups to fit the campaign cap.');
         if (!p.demo && !state.live) blocker('This workspace is in draft mode.');
-        if (!p.demo && !expectedSender) {
+        if (!p.demo && !draft.expected_sender) {
           const link = el('a','Manage mailboxes'); link.href = '#company/mailboxes';
           blocker('Choose an available sender for this campaign.',link);
         }
