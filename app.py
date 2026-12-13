@@ -81,6 +81,28 @@ def bounded(data, key, low, high):
     return value
 
 
+def verify_prospect_mailbox(state, prospect_id):
+    if not mailbox_verifier.available():
+        raise ValueError('Mailbox verification is unavailable. Configure Bouncer or the in-house checker.')
+    prospect = integrations.get_draft(state,prospect_id)
+    if prospect['demo']:
+        raise ValueError('Choose a real prospect.')
+    cached = (prospect.get('bouncer_check') in ('deliverable','undeliverable','risky','unknown')
+              and time.time() - prospect.get('mailbox_checked_at',0) < 900)
+    if not cached:
+        if os.getenv('BOUNCER_API_KEY'):
+            billing.allowance(state,'verification')
+        result,bouncer = mailbox_verifier.verify_with_fallback(prospect['email'])
+        if bouncer and bouncer != 'unavailable':
+            billing.spend(state,'verification')
+        prospect.update(mailbox_check=result,bouncer_check=bouncer,mailbox_checked_at=int(time.time()))
+        if bouncer == 'deliverable':
+            prospect['verification'] = 'valid'
+        elif bouncer == 'undeliverable':
+            prospect['verification'] = 'invalid'
+    return {key:prospect.get(key) for key in ('id','verification','mailbox_check','bouncer_check')}
+
+
 def change(state, path, data):
     if path in {'/api/profile', '/api/campaign', '/api/sending'} and 'setup_revision' in data:
         campaign_setup.check_revision(state, data['setup_revision'])
@@ -318,29 +340,11 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('Invalid request.')
             path = urlsplit(self.path).path
             if path == '/api/verify':
-                if not mailbox_verifier.available():
-                    raise ValueError('Mailbox verification is unavailable. Configure Bouncer or the in-house checker.')
                 with workspace_lock():
                     state = p.load()
-                    prospect = integrations.get_draft(state, data.get('id'))
-                    if prospect['demo']:
-                        raise ValueError('Choose a real prospect.')
-                    email = prospect['email']
-                    if (prospect.get('bouncer_check') in ('deliverable', 'undeliverable', 'risky', 'unknown')
-                            and time.time() - prospect.get('mailbox_checked_at', 0) < 900):
-                        return self.respond(200, public(state))
-                    if os.getenv('BOUNCER_API_KEY'):
-                        billing.allowance(state,'verification')
-                    result, bouncer = mailbox_verifier.verify_with_fallback(email)
-                    if bouncer and bouncer!='unavailable':
-                        billing.spend(state,'verification')
-                    prospect.update(mailbox_check=result, bouncer_check=bouncer, mailbox_checked_at=int(time.time()))
-                    if bouncer == 'deliverable':
-                        prospect['verification'] = 'valid'
-                    elif bouncer == 'undeliverable':
-                        prospect['verification'] = 'invalid'
+                    verify_prospect_mailbox(state,data.get('id'))
                     p.save(state)
-                return self.respond(200, public(state))
+                    return self.respond(200,public(state))
             if path in ('/api/research', '/api/research/import'):
                 import connector
                 if path == '/api/research':

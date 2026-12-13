@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import app
 import campaign_setup
+import connector_workspace
 import billing
 import integrations
 import pipeline
@@ -26,7 +27,8 @@ UPDATE_SCOPES = {
     'update_email_signature': 'Replace the selected mailbox text signature',
     'update_email_signature_html': 'Edit formatting or the image in the selected mailbox signature',
 }
-SCOPES = (SCOPE, *UPDATE_SCOPES)
+PERMISSIONS = {**UPDATE_SCOPES, **connector_workspace.SCOPES}
+SCOPES = (SCOPE, *PERMISSIONS)
 
 
 def normalize_scopes(selection):
@@ -37,7 +39,7 @@ def normalize_scopes(selection):
 
 
 def scope_for(tool):
-    return tool if tool in UPDATE_SCOPES else SCOPE
+    return tool if tool in UPDATE_SCOPES else connector_workspace.TOOL_SCOPES.get(tool,SCOPE)
 
 RESOURCE = app.ORIGIN + '/mcp'
 AUTH_META = '/.well-known/oauth-authorization-server'
@@ -156,7 +158,8 @@ LEADENGINE_TOOLS = [
 
 
 def available_tools():
-    return TOOLS + LEADENGINE_TOOLS if os.getenv('LOOP_LEADENGINE_ENABLED','1') == '1' else TOOLS
+    tools = TOOLS + [(name,description,shape) for name,description,shape,_,_ in connector_workspace.TOOLS]
+    return tools + LEADENGINE_TOOLS if os.getenv('LOOP_LEADENGINE_ENABLED','1') == '1' else tools
 
 
 def leadengine_tool(name, args):
@@ -232,6 +235,8 @@ def import_prospects(state, prospects):
 
 def dispatch(name, args):
     state = pipeline.load()
+    if name in connector_workspace.TOOL_SCOPES:
+        return connector_workspace.dispatch(name,state,args)
     if name in BILLING_TOOLS:
         view = billing.summary(state, name=='get_usage_summary')
         if name=='get_upgrade_link':
@@ -398,7 +403,7 @@ class Connector:
         fields.update(resource=RESOURCE, scope=scopes, csrf=app.CSRF)
         hidden = ''.join(f'<input type="hidden" name="{k}" value="{html.escape(v,quote=True)}">' for k,v in fields.items())
         service = 'Claude' if client == 'loop-claude' else 'ChatGPT'
-        permissions = [UPDATE_SCOPES[scope] for scope in scopes.split() if scope in UPDATE_SCOPES]
+        permissions = [PERMISSIONS[scope] for scope in scopes.split() if scope in PERMISSIONS]
         if SCOPE in scopes.split():
             permissions.insert(0, 'Research prospects, edit campaign setup, and save sequence drafts')
         permission_list = ''.join(f'<li>{html.escape(item)}</li>' for item in permissions)
@@ -487,8 +492,8 @@ class Connector:
             result = {}
         elif method == 'tools/list':
             result = {'tools':[{'name':name,'description':description,'inputSchema':spec,
-                                'annotations':{'readOnlyHint':name in BILLING_TOOLS or name in {'list_prospects','get_sequence_context','get_campaign_criteria','get_campaign_setup'},
-                                               'destructiveHint':name=='save_campaign_setup' or name in UPDATE_SCOPES,'openWorldHint':name == 'find_prospects' or name in {tool for tool, _, _ in LEADENGINE_TOOLS}},
+                                'annotations':{'readOnlyHint':name in connector_workspace.READ_ONLY or name in BILLING_TOOLS or name in {'list_prospects','get_sequence_context','get_campaign_criteria','get_campaign_setup'},
+                                               'destructiveHint':name=='save_campaign_setup' or name in UPDATE_SCOPES or (name in connector_workspace.TOOL_SCOPES and name not in connector_workspace.READ_ONLY),'openWorldHint':name in connector_workspace.OPEN_WORLD or name in {tool for tool, _, _ in LEADENGINE_TOOLS}},
                                 'securitySchemes':[{'type':'oauth2','scopes':[scope_for(name)]}],
                                 '_meta':{'securitySchemes':[{'type':'oauth2','scopes':[scope_for(name)]}]}}
                                for name,description,spec in available_tools()]}

@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import app
 import campaign_setup
 import connector
+import connector_workspace
 import pipeline
 import providers
 
@@ -64,6 +65,19 @@ with tempfile.TemporaryDirectory() as scratch:
         assert 'Test signature' in reviewed['prospects'][0]['messages'][0]
         assert not any(reviewed['errors'].values())
         token = reviewed['review_token']
+        with patch.object(app, 'LIVE', True):
+            approval = connector_workspace.dispatch('get_campaign_send_approval', state, {})
+            assert approval['ready'] and '?send_review=' + token in approval['url']
+            assert approval['selected'] == [row['id']]
+        assert not send.called and state['attempts'] == []
+        args = {'prospect_id':row['id']}
+        snapshot = connector_workspace.dispatch('get_sequence_draft',state,args)
+        edit = {**args,'draft_revision':snapshot['draft_revision'],'subject':'Formatted',
+                'initial':'Updated','followups':[],'delays':[],
+                'html_bodies':['<p>Updated</p>'],'signature_enabled':[True]}
+        connector_workspace.dispatch('save_formatted_sequence_draft',state,edit)
+        expect_error(lambda: connector_workspace.dispatch('save_formatted_sequence_draft',state,edit), 'changed')
+        assert not send.called and state['prospects'][0]['status'] == 'Draft' 
         lead = state['prospects'][0]
         fields = ('subject', 'draft', 'followup', 'followups', 'followup_delays', 'html_bodies', 'signature_enabled')
         individual_review = {

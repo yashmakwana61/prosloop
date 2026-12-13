@@ -187,6 +187,24 @@ with tempfile.TemporaryDirectory() as scratch:
     assert call('/api/state',cookie=other_cookie)[1]['profile']=={}
     assert set(connector.SCOPES)==set(call(connector.RESOURCE_META)[1]['scopes_supported'])
 
+    from connector_workspace import SCOPES as workspace_scopes
+    assert rpc('get_workspace_status',{},legacy_token)[0] == 403
+    _, grant = login('loop-chatgpt',settings_workspace,scopes=' '.join([connector.SCOPE,*workspace_scopes]))
+    workspace_token = grant['access_token']
+    status = body(rpc('get_workspace_status',{},workspace_token))
+    assert status['company']['company'] == 'Scoped company'
+    assert status['mailboxes'][0]['email'] == 'sender@example.org'
+    assert 'mock' not in str(status)
+    mailbox_args = dict(revision=status['revision'],mailbox_id='sender@example.org',name='Example',
+                        paused=True,daily=3)
+    assert rpc('update_mailbox_settings',mailbox_args,legacy_token)[0] == 403
+    body(rpc('update_mailbox_settings',mailbox_args,workspace_token))
+    assert rpc('update_mailbox_settings',mailbox_args,workspace_token)[1]['result']['isError']
+    assert body(rpc('get_workspace_status',{},workspace_token))['mailboxes'][0]['paused']
+    assert not body(rpc('get_campaign_send_approval',{},workspace_token))['ready']
+    assert body(rpc('get_pipeline_page',{'page':1},workspace_token))['total'] == 0
+    assert call('/api/state',cookie=settings_cookie)[1]['daily_send_attempts'] == 0
+
     engine_workspace = 'd'*64
     engine_cookie, engine_auth = login('loop-chatgpt', engine_workspace)
     engine_token = engine_auth['access_token']
