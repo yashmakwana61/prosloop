@@ -115,7 +115,8 @@ def message_payload(state, row):
 def review(state, live):
     draft = state.get('setup', {})
     selected = draft.get('prospects', [])
-    key = sender(state)
+    rotate = pipeline.sending_settings(state)['mode'] == 'rotate'
+    key = pipeline.selected_mailbox(state) if rotate else sender(state)
     mailbox = pipeline.mailboxes(state).get(key, {})
     import billing
     connected = bool(billing.mailbox_allowed(state,key) and mailbox.get('tokens') and not mailbox.get('error') and not mailbox.get('paused'))
@@ -140,17 +141,22 @@ def review(state, live):
     rows = {row['id']: row for row in state['prospects']}
     prospects = []
     rendered_markup = []
+    assignments = []
     for id_ in selected:
         row = rows.get(id_)
         if not row or row['demo'] or row['status'] != 'Draft':
             errors['prospects'].append(f'{(row or {}).get("name", id_)} no longer has a draft. Update your selection.')
             continue
+        assigned = pipeline.draft_sender(state,row,assignments) if rotate else key
+        if not row.get('draft_sender') or assigned != row['draft_sender']:
+            assignments.append(assigned)
+        assigned_box = pipeline.mailboxes(state).get(assigned,{})
         payload = message_payload(state, row)
         if row.get('verification') != 'valid':
             errors['prospects'].append(f'Verify the email address for {row["name"]}.')
         try:
             sample = dict(row, demo=True)
-            pipeline.queue(state, sample, payload, False, 0, sender_override=key)
+            pipeline.queue(state, sample, payload, False, 0, sender_override=assigned)
             messages = [sample['draft'], *sample['followups']]
             subject = sample['subject']
             formatted = pipeline.clean_email_bodies(sample['html_bodies'], len(messages), allow_signature_images=True)
@@ -160,8 +166,10 @@ def review(state, live):
             messages, subject, formatted = [], payload['subject'], []
         prospects.append({'id': id_, 'name': row['name'], 'email': row['email'], 'company': row['company'],
                           'verification': row.get('verification'), 'subject': subject, 'messages': messages,
-                          'formatted': formatted, 'delays': payload['delays']})
-    sending = {'id': key, 'email': mailbox.get('email', ''), 'name': mailbox.get('name', ''),
+                          'formatted': formatted, 'delays': payload['delays'],
+                          'sender': assigned, 'sender_email':assigned_box.get('email',''),
+                          'sender_name':assigned_box.get('name',''), 'sender_daily':assigned_box.get('daily')})
+    sending = {'id': key, 'email': mailbox.get('email', ''), 'name': mailbox.get('name', ''), 'mode': 'rotate' if rotate else 'single',
                'connected': connected, 'daily': mailbox.get('daily')}
     result = {'revision': revision(state), 'started': 'setup' in state, 'selected': selected,
               'company': state['profile'], 'campaign': state['campaign'], 'sender': sending,
@@ -185,12 +193,13 @@ def authorize(state, data, live):
     rows = {row['id']: row for row in state['prospects']}
     queued = {}
     now = time.time()
-    for id_ in current['selected']:
+    for reviewed in current['prospects']:
+        id_ = reviewed['id']
         row = rows[id_]
         candidate = dict(row)
-        pipeline.queue(state, candidate, message_payload(state, row), live, now, sender_override=current['sender']['id'])
+        pipeline.queue(state, candidate, message_payload(state, row), live, now, sender_override=reviewed['sender'])
         candidate['approved_daily'] = state['campaign']['daily']
-        candidate['approved_mailbox_daily'] = current['sender']['daily']
+        candidate['approved_mailbox_daily'] = reviewed['sender_daily']
         queued[id_] = candidate
     for id_, candidate in queued.items():
         rows[id_].update(candidate)

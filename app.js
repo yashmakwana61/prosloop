@@ -721,7 +721,7 @@ function sequenceEditor(p, editable, form) {
     ...followups.map((body, i) => ({body, html:p.html_bodies?.[i + 1], delay:p.followup_delays?.[i] ?? 3,
       signature:p.signature_enabled?.[i + 1] ?? true}))];
   const mailbox = leadMailbox(p);
-  const expectedSender = state.next_sender || '';
+  const expectedSender = state.draft_senders?.[p.id] || '';
   let subject = p.subject || '';
   const editor = el('div', undefined, 'sequence-editor');
   const rail = el('nav', undefined, 'sequence-steps');
@@ -1106,7 +1106,7 @@ function sequenceEditor(p, editable, form) {
 }
 
 function leadMailbox(prospect) {
-  const key = prospect.approved_sender?.toLowerCase() || state.next_sender;
+  const key = prospect.approved_sender?.toLowerCase() || state.draft_senders?.[prospect.id];
   return state.mailboxes?.find(box => box.id === key);
 }
 
@@ -1358,7 +1358,7 @@ function prospectDetail(p) {
         }
         if (draft.followups.length > Number(cap)) blocker('Reduce the number of follow-ups to fit the campaign cap.');
         if (!p.demo && !state.live) blocker('This workspace is in draft mode.');
-        if (!p.demo && !state.next_sender) {
+        if (!p.demo && !expectedSender) {
           const link = el('a','Manage mailboxes'); link.href = '#company/mailboxes';
           blocker('Choose an available sender for this campaign.',link);
         }
@@ -1513,7 +1513,11 @@ function renderSetup() {
       const status = box.paused ? 'Paused' : box.connected ? 'Connected' : 'Needs connection';
       select.add(new Option(box.email + ' · ' + status, box.id));
     }
-    select.value = saved.sender.id;
+    if (saved.sender.mode === 'rotate') {
+      select.add(new Option('Distribute across selected mailboxes', 'rotate'));
+      select.value = 'rotate';
+      select.disabled = true;
+    } else select.value = saved.sender.id;
     label.append(select);
     form.append(label);
     if (!saved.sender.connected) {
@@ -1521,7 +1525,7 @@ function renderSetup() {
     }
     setupSave(form, data => {
       const {sender, ...campaign} = Object.fromEntries(data);
-      return {campaign, sender};
+      return sender === undefined ? {campaign} : {campaign, sender};
     });
     panel.append(form);
   } else if (step === 'prospects') {
@@ -1552,9 +1556,10 @@ function renderSetup() {
                                      saved.company.market, saved.company.booking || 'No booking link']],
       ['campaign', 'Criteria and sending', [saved.campaign.count + ' prospects · ' + (saved.campaign.geo || 'Geography missing'),
         ...audienceFields.filter(([key]) => saved.campaign[key]).map(([key, label]) => label + ': ' + saved.campaign[key]),
-        (saved.sender.email || 'No sending account') + ' · ' + (saved.sender.connected ? 'Connected' : 'Needs attention'),
+        saved.sender.mode === 'rotate' ? 'Distribute across selected mailboxes' :
+          (saved.sender.email || 'No sending account') + ' · ' + (saved.sender.connected ? 'Connected' : 'Needs attention'),
         saved.campaign.daily + ' emails per day · up to ' + saved.campaign.cap + ' follow-ups per sequence',
-        saved.sender.daily ? 'Mailbox limit: ' + saved.sender.daily + ' emails per day' : '']],
+        saved.sender.mode !== 'rotate' && saved.sender.daily ? 'Mailbox limit: ' + saved.sender.daily + ' emails per day' : '']],
       ['prospects', 'Selected prospects and drafts', [saved.prospects.length + ' saved drafts selected']]
     ];
     for (const [id, heading, lines] of sections) {
@@ -1569,6 +1574,8 @@ function renderSetup() {
     for (const prospect of saved.prospects) {
       const details = el('details', undefined, 'setup-draft-preview');
       details.append(el('summary', prospect.name + ' · ' + prospect.email + ' — ' + prospect.subject));
+      details.append(el('p', 'From ' + (prospect.sender_email || 'No eligible mailbox') +
+        (prospect.sender_daily ? ' · ' + prospect.sender_daily + ' emails per day' : '')));
       prospect.messages.forEach((message, index) => {
         const heading = index ? 'Follow-up · ' + prospect.delays[index - 1] + ' days after previous email' : 'First email';
         const formatted = prospect.formatted?.[index];
