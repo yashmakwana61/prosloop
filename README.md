@@ -54,7 +54,6 @@ Set these environment variables in the same PowerShell session before starting t
 | Variable | Required for |
 |---|---|
 | `BRAVE_API_KEY` | Finding companies using the target market and geography |
-| `HUNTER_API_KEY` | Finding publicly sourced business contacts and verifying deliverability |
 | `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` | Connecting the operator's Gmail mailbox |
 | `SALES_LIVE=1` | Enabling per-prospect authorization of real Gmail sequences |
 | `BOOKING_WEBHOOK_SECRET` | Optional signed booking events |
@@ -63,7 +62,7 @@ Set these environment variables in the same PowerShell session before starting t
 
 In Google Cloud, enable the Gmail API and create a **Web application** OAuth client. Register the exact redirect URI `http://127.0.0.1:8000/oauth/callback` (adjust it if you change the port). Configure the consent screen and add the operator as a test user if your Google project is in testing. Connect Gmail from onboarding. You can also select the downloaded Web OAuth client JSON in Company onboarding instead of setting the two Google environment variables. The local database then stores the client ID and secret alongside the mailbox connection. Treat the database as private. The app requests offline access with the Gmail read-only and send scopes. Google may require verification or additional steps depending on OAuth audience and publishing status. See [Google’s server-side Gmail OAuth instructions](https://developers.google.com/workspace/gmail/api/auth/web-server) and [scope guidance](https://developers.google.com/workspace/gmail/api/auth/scopes).
 
-Real research can run in draft mode and may consume provider credits. The requested count is an upper bound. The legacy Hunter connector takes up to one named senior contact per search-result domain and requires a public contact source and a Hunter verifier result of valid. Search results and contacts still need your review for fit. See [Brave Search](https://api-dashboard.search.brave.com/documentation/services/web-search) and [Hunter API](https://hunter.io/api-documentation/v2).
+LeadEngine researches publicly listed work addresses. The requested count is an upper bound. Review each contact and its source before importing. Use the Bouncer verification integration separately before authorizing live sending.
 
 For a real sequence, restart with `SALES_LIVE=1`, connect your account, expand a verified prospect, and explicitly authorize the displayed initial email and follow-up. Only that mailbox can deliver the sequence. Gmail sends threaded follow-ups. For a live delivery check, use a verified business mailbox you control or whose owner explicitly agreed to receive the check.
 
@@ -77,11 +76,11 @@ A calendar link click alone does not confirm a booking. The app recognizes expli
 
 Run one Python process continuously on a private machine or VM with outbound HTTPS access and a persistent writable disk. Open the UI on the same machine, or forward its loopback port privately with the same local port and OAuth redirect. The app binds to loopback and is designed for a single trusted operator. Keep the SQLite file and backups private because they contain mailbox tokens and prospect data. Restart with the same database to resume scheduled work. Keep any booking relay private or expose only its authenticated webhook path through an HTTPS adapter. The app is delivered locally and has no public hosting requirement.
 
-Publicly listed prospects can be reviewed as drafts. With HUNTER_API_KEY configured, open one and select **Verify mailbox**. Live authorization for that prospect unlocks after Hunter reports a valid mailbox, Gmail is connected, and live mode is enabled. LeadEngine supports public search without a Brave key.
+Publicly listed prospects can be reviewed as drafts. With Bouncer configured, open one and select **Verify mailbox**. Live authorization requires separate mailbox verification, a connected sender, and live mode. LeadEngine supports public search without a Brave key.
 
 ## Hosted ProsLoop
 
-The Dockerfile runs the multi-account entry point. Put it behind an HTTPS reverse proxy that forwards the original Host header. Set SALES_ORIGIN to https://loop.precisefect.com, GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET for the production Web OAuth client, and LOOP_SESSION_KEY to a persistent random secret of at least 32 characters. Mount private persistent storage at /data. Register https://loop.precisefect.com/oauth/callback in Google Cloud. Keep live mode off until the production OAuth flow and test-mailbox workflow are verified. Configure Brave and Hunter server-side for research and mailbox verification. Each authorized Google account gets a separate database. The hosted entry point supports reply-based and manual booking confirmation and an optional signed Calendly webhook.
+The Dockerfile runs the multi-account entry point. Put it behind an HTTPS reverse proxy that forwards the original Host header. Set SALES_ORIGIN to https://loop.precisefect.com, GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET for the production Web OAuth client, and LOOP_SESSION_KEY to a persistent random secret of at least 32 characters. Mount private persistent storage at /data. Register https://loop.precisefect.com/oauth/callback in Google Cloud. Keep live mode off until the production OAuth flow and test-mailbox workflow are verified. Optionally configure Brave for public search and Bouncer for mailbox verification. Each authorized Google account gets a separate database. The hosted entry point supports reply-based and manual booking confirmation and an optional signed Calendly webhook.
 
 ### Hosted account sign-in
 
@@ -97,11 +96,11 @@ Back up the private account database and workspace volume. Serve the hosted app 
 
 ### In-house mailbox verification pilot
 
-Install the hosted requirements and set `LOOP_VERIFIER_FROM` to an address on a domain the deployment operator controls. The VPS must be able to resolve public DNS and connect to public IPv4 mail servers on TCP port 25. With no Hunter key configured, **Verify mailbox** uses the in-house checker on real draft leads.
+Install the hosted requirements and set `LOOP_VERIFIER_FROM` to an address on a domain the deployment operator controls. The VPS must be able to resolve public DNS and connect to public IPv4 mail servers on TCP port 25. **Verify mailbox** can first use the in-house checker on real draft leads.
 
 The check performs DNS and SMTP recipient checks and never submits a message. Results are saved on the lead as an advisory status. The pilot limits concurrent requests, throttles checks per domain, and caches results in memory. Test with mailboxes and recipient domains you control. A pilot result does not authorize live sending.
 
-Optionally set `BOUNCER_API_KEY` as a server secret. When Hunter is not configured, ProsLoop sends the lead's email address to Bouncer only if the in-house check is inconclusive, or uses Bouncer directly if the in-house checker is unavailable. Only a Bouncer deliverable result marks the lead verified. Workspace Gmail connection and live sending must still be enabled separately.
+Optionally set `BOUNCER_API_KEY` as a server secret. ProsLoop sends the lead's email address to Bouncer only if the in-house check is inconclusive, or uses Bouncer directly if the in-house checker is unavailable. Only a Bouncer deliverable result marks the lead verified. Workspace Gmail connection and live sending must still be enabled separately.
 
 ### Claude and ChatGPT connectors
 
@@ -112,9 +111,9 @@ Both clients use `https://YOUR_HOST/mcp` (Streamable HTTP). Use the HTTPS origin
 - **ChatGPT:** On the web, open **Plugins → + → Add custom MCP server**, name it **ProsLoop**, enter your MCP URL, and choose OAuth. Use automatic registration when available. If your setup asks for a pre-registered public client, use `loop-chatgpt`, no secret, and scope `loop:drafts`. The default callback is `https://chatgpt.com/connector_platform_oauth_redirect`. Set `LOOP_CHATGPT_CALLBACK` if your client supplies a different HTTPS callback on `chatgpt.com`. Finish ProsLoop sign-in and consent. Workspace permissions may control access. [OpenAI setup guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 - To verify either connection, ask “Read my campaign criteria in ProsLoop.” To try a write, ask it to draft a sequence for a lead, show the draft to you, then save it after your approval. Sending still requires authorization in the ProsLoop workspace.
 
-### Hunter and OpenAI plans
+### LeadEngine and OpenAI plans
 
-- Set `HUNTER_API_KEY` on the server. For the legacy find_prospects connector tool, without a Brave key, Loop uses Hunter Discover for companies, then Hunter Domain Search and Email Verifier. A Brave key keeps Brave as the company discovery source.
+- Both find_prospects and preview_public_leads use LeadEngine. Review candidate sources before importing through import_public_lead_drafts.
 - Set OPENAI_API_KEY and optionally LOOP_OPENAI_MODEL for in-app generation. Independently written drafts do not use this allowance.
 
 ### Workspace setup and subscriptions
@@ -129,7 +128,7 @@ New hosted accounts start at /workspace#onboard. Existing users can resume from 
 
 Growth has no monthly email quota. Daily mailbox and campaign limits, explicit authorization and suppression still apply. The API returns null for unlimited email limits and remaining counts while tracking actual attempts.
 
-Each workspace starts its UTC credit year on first metered access after installation. Free credits accumulate until the anniversary. Purchased credits are used last and carry forward. A new normalized work address costs one credit at preview. Repeat addresses, empty results, personal research submitted for source checking, sheet imports and importing previews cost no discovery credits. The legacy Hunter search also uses verification allowance. Searches stop at zero balance. A workspace can start up to 60 searches per hour. The existing LOOP_PAID_WORKSPACES pilot list maps to Founder until replaced by a subscription.
+Each workspace starts its UTC credit year on first metered access after installation. Free credits accumulate until the anniversary. Purchased credits are used last and carry forward. A new normalized work address costs one credit at preview. Repeat addresses, empty results, personal research submitted for source checking, sheet imports and importing previews cost no discovery credits. Searches stop at zero balance. A workspace can start up to 60 searches per hour. The existing LOOP_PAID_WORKSPACES pilot list maps to Founder until replaced by a subscription.
 
 Open /workspace#billing for usage, receipts and checkout. Refresh both MCP clients after deployment for get_subscription, get_credit_balance, get_usage_summary, estimate_lead_cost and get_upgrade_link. No MCP tool purchases a plan or approves email.
 
@@ -187,7 +186,7 @@ from the latest read when saving. Authorization takes place in the workspace UI.
 
 LeadEngine MCP tools are enabled by default. Set LOOP_LEADENGINE_ENABLED=0 to hide them. Refresh the
 tools in the private ChatGPT plugin connected to that instance. Discovery uses
-Brave when `BRAVE_API_KEY` is set, or DuckDuckGo and Bing otherwise. It searches with
+Brave when `BRAVE_API_KEY` is set, or the key-free Google, Yandex, Bing and DuckDuckGo backends otherwise. It searches with
 saved campaign criteria and reads company websites for published work addresses.
 The preview contains sources for the person and address and expires after 30 minutes.
 

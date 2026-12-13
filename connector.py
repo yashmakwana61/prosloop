@@ -133,8 +133,7 @@ TOOLS = [(key, text, schema(count={'type':'integer','minimum':1,'maximum':10}) i
            'signature':{'type':'string','maxLength':2000},
            'signature_image':{'type':'object','additionalProperties':False,'required':['url'],'properties':{
                'url':{'type':'string','maxLength':2048},'alt':{'type':'string','maxLength':160}}}}})),
-    ('find_prospects', 'Find and save verified B2B prospects using this workspace’s campaign criteria. New work emails use shared lead credits and paid checks use verification credits.', schema(count={'type':'integer','minimum':1,'maximum':20})),
-    ('import_prospects', 'Save prospects you researched independently. Use only work emails explicitly published at email_source. No Hunter credits are used. Imports are drafts pending deliverability verification and cannot send email.',
+    ('import_prospects', 'Save prospects you researched independently. Use only work emails explicitly published at email_source. Imports use no discovery credits and are drafts pending deliverability verification and cannot send email.',
      schema(prospects={'type':'array','minItems':1,'maxItems':20,'items':IMPORT_FIELDS})),
     ('get_campaign_criteria', 'Read the saved target market and geography for independent prospect research.', schema()),
     ('list_prospects', 'List up to 50 prospects and their public research context in the current workspace.', schema()),
@@ -144,6 +143,8 @@ TOOLS = [(key, text, schema(count={'type':'integer','minimum':1,'maximum':10}) i
 
 
 LEADENGINE_TOOLS = [
+    ('find_prospects', 'Search with LeadEngine using the campaign criteria and preview published work emails. Costs one shared credit per newly revealed address. Ask which leads to import with import_public_lead_drafts. No leads are saved by this tool.',
+     schema(count={'type':'integer','minimum':1,'maximum':10})),
     ('preview_researched_leads', 'Check ChatGPT-researched contacts against official HTTPS directory pages listing the name, role and work email together. Returns eligible candidate IDs and reasons for exclusions. Ask for selection before import.',
      schema(contacts={'type':'array','minItems':1,'maxItems':10,
                       'items':schema(name=STRING, company=STRING, role=STRING, email=STRING, source=STRING)})),
@@ -173,7 +174,7 @@ def leadengine_tool(name, args):
             with app.workspace_lock():
                 result = engine.save_preview(pipeline.load(), revision, matches, len(args['contacts']), researched=True)
                 return dict(result, excluded=excluded)
-        if name == 'preview_public_leads':
+        if name in {'find_prospects','preview_public_leads'}:
             with app.workspace_lock():
                 state = pipeline.load()
                 snapshot = engine.research_snapshot(state, args['count'])
@@ -291,8 +292,6 @@ def dispatch(name, args):
                 **{key: state['campaign'][key] for key in providers.TARGET_FIELDS if state['campaign'].get(key)}}
     if name == 'list_prospects':
         return [integrations.prospect_summary(row) for row in state['prospects'][-50:] if not row['demo']]
-    if name == 'find_prospects':
-        return integrations.find(state, args.get('count'))
     if name == 'import_prospects':
         return import_prospects(state, args['prospects'])
     row = integrations.get_draft(state, args['prospect_id'])

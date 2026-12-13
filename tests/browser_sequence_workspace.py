@@ -15,7 +15,7 @@ import pipeline
 
 
 with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright:
-    os.environ['HUNTER_API_KEY'] = 'fixture'
+    os.environ['BOUNCER_API_KEY'] = 'fixture'
     os.environ['SALES_DB'] = str(Path(directory) / 'sequence.sqlite3')
     state = pipeline.load()
     state['profile'] = dict(company='Example', website='https://example.org',
@@ -129,7 +129,7 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     page.get_by_text('2 selected · 1 off this page', exact=True).wait_for()
     page.get_by_label('Bulk action').select_option('Verify mailboxes')
     page.get_by_role('button', name='Apply', exact=True).click()
-    with patch.object(app.providers, 'verify_email', return_value='valid') as verify:
+    with patch.object(app.mailbox_verifier, 'verify_with_fallback', return_value=('unknown','deliverable')) as verify:
         page.get_by_role('dialog').get_by_role('button', name='Verify 2 mailboxes').click()
         page.get_by_text('Verification finished.', exact=False).wait_for()
         assert verify.call_count == 2
