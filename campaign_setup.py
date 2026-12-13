@@ -59,7 +59,8 @@ def stamp(value):
 
 def revision(state):
     return stamp([state['profile'], state['campaign'], pipeline.sending_settings(state),
-                  state.get('setup', {}),state.get('onboarding',{}),state.get('campaign_id','main'),[(k,b.get('name'),b.get('signature'),b.get('signature_html'),b.get('signature_image'),b.get('removed'))
+                  state.get('setup', {}),state.get('onboarding',{}),state.get('campaign_id','main'),[(k,b.get('name'),b.get('signature'),b.get('signature_html'),b.get('signature_image'),b.get('removed'),b.get('daily'),
+                               b.get('paused'), bool(b.get('tokens')), bool(b.get('error')))
                                for k,b in state.get('mailboxes',{}).items()]])
 
 

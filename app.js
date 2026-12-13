@@ -1588,7 +1588,14 @@ function renderSetup() {
     panel.append(el('p', 'Authorization queues the selected sequences for the scheduler. The first emails are eligible on its next pass, subject to sending limits. Follow-ups use the reviewed delays and stop on a reply requiring review, opt-out, rejection, bounce, booking, or the cap.'));
     if (saved.last_authorized) panel.append(el('p', 'Last authorization queued ' + saved.last_authorized + ' sequence(s). ', 'hint'), setupLink('View pipeline', 'pipeline'));
     const authorize = el('button', 'Authorize sending');
-    authorize.disabled = !saved.review_token;
+    const requestedReview = new URLSearchParams(location.search).get('send_review');
+    const changed = requestedReview && requestedReview !== saved.review_token;
+    if (changed) {
+      const reset = setupLink('Open the current review', 'setup/review');
+      reset.href = '/workspace#setup/review';
+      panel.append(el('p','This connector review is out of date. Review the current setup before authorizing.','hint'),reset);
+    }
+    authorize.disabled = Boolean(changed) || !saved.review_token;
     authorize.onclick = () => action('setup/authorize', {review_token: saved.review_token}, 'Sequences queued for the scheduler.');
     panel.append(authorize);
   }

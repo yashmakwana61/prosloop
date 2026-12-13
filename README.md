@@ -197,6 +197,28 @@ source evidence to write personalized sequences, and save the sequences as draft
 Review them in **Pipeline** and use **Verify mailbox** in ProsLoop. Live sending
 still requires mailbox verification and explicit authorization.
 
+### Workspace automation permissions
+
+Request only the permissions needed by the connector. For the full workspace
+workflow, request these space-separated OAuth scopes and reconnect to consent:
+
+```text
+loop:drafts update_company_profile update_campaign_settings update_email_signature update_email_signature_html read_workspace manage_campaigns manage_pipeline manage_sequences manage_mailboxes verify_mailboxes prepare_live_sending
+```
+
+The connector can access pipeline and activity data, manage campaign drafts,
+save formatted sequences, use available AI drafting credits, verify prospect
+mailboxes, and manage settings for connected senders. Sign-in, new mailbox
+provider consent, and checkout open in the browser. The connector never
+receives mailbox passwords or OAuth tokens.
+
+Select drafts with `select_campaign_drafts`. Run `get_campaign_send_approval`
+to check blockers and get a link to the reviewed campaign. If signed out, sign
+in to ProsLoop and reopen the link. Review the messages and click **Authorize
+sending** in ProsLoop. That queues approved messages for the existing scheduler.
+A changed campaign or draft requires a fresh review. Existing OAuth tokens keep
+their original scopes until the user reconnects and consents.
+
 ## Pipeline imports and ChatGPT
 
 Install requirements-hosted.txt for local runs too. On Pipeline, choose **Import sheet**. Upload a UTF-8 CSV or first worksheet of an XLSX, map name, company and work email, optionally job title and research note, then test. Correct all errors before importing. Limits are 2 MiB, 80 columns and 1,000 contacts. Use values only. Testing writes no records. Changing the sheet, mapping, profile or matching addresses can require another test. All inserted contacts start as unverified drafts.
