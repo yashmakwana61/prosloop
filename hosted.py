@@ -448,11 +448,12 @@ def worker():
             completed = [path for path, future in pending.items() if future.done()]
             for path in completed:
                 try:
-                    pending.pop(path).result()
+                    processed = pending.pop(path).result()
                 except Exception as error:
                     print(f'ProsLoop scheduler: workspace processing failed ({type(error).__name__}).', flush=True)
                 else:
-                    WORKER_HEARTBEAT = time.monotonic()
+                    if processed:
+                        WORKER_HEARTBEAT = time.monotonic()
             paths = [path for path in ROOT.glob('*.sqlite3') if re.fullmatch(r'[0-9a-f]{64}', path.stem)]
             if not paths:
                 WORKER_HEARTBEAT = time.monotonic()

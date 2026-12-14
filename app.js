@@ -355,6 +355,20 @@ function render(keepLead = false) {
   $('#campaign-summary').textContent = cap
     ? `Up to ${daily} emails per day and ${cap} follow-up${cap === 1 ? '' : 's'} per prospect. The default delay is three days.`
     : `Up to ${daily} emails per day. Only the initial email is sent.`;
+  const current = state.prospects.filter(p => !p.demo && (p.campaign_id || 'main') === state.campaigns.find(c => c.active)?.id);
+  const count = status => current.filter(p => p.status === status).length;
+  const delayed = current.filter(p => {
+    const blocker = state.queue_details?.[p.id]?.blocker;
+    return blocker && !['SCHEDULED','AWAITING_WORKER'].includes(blocker);
+  }).length;
+  $('#campaign-delivery').textContent = [
+    current.length + ' prospects', current.filter(p => p.verification === 'valid').length + ' verified',
+    count('Draft') + ' drafts', count('Queued') + ' queued', delayed + ' deferred',
+    current.reduce((total,p) => total + (p.sent || 0), 0) + ' accepted by provider',
+    count('Waiting') + ' awaiting follow-up', count('Delivery needs review') + ' uncertain',
+    count('Bounced') + ' bounced', count('Reply to review') + ' replies to review',
+    count('Meeting booked') + ' booked', count('Opted out') + ' opted out'
+  ].join(' · ');
   $('#connect').disabled = !state.google;
   $('#logout').hidden = !state.hosted;
   $('#gmail-client').hidden = state.google;
@@ -674,6 +688,9 @@ function prospectButton(p) {
 
 function nextAction(p) {
   if (statusClass(p.status) === 'stopped') return 'No further emails';
+  const queue = state.queue_details?.[p.id];
+  if (queue?.reason) return queue.reason + (queue.next_eligible_at > Date.now() / 1000 &&
+    queue.next_eligible_at !== queue.due ? ' · Next eligible ' + displayTime(queue.next_eligible_at) : '');
   if (state.scheduled_status?.[p.id]) return state.scheduled_status[p.id];
   if (p.due) return 'Due ' + displayTime(p.due);
   return {Draft: 'Review draft', 'Reply to review': 'Review reply', 'Delivery needs review': 'Review delivery'}[p.status] || '—';
@@ -1250,18 +1267,8 @@ function prospectDetail(p) {
       check.type = 'button';
       check.onclick = () => action('reconcile', {id:p.id}, 'Delivery checked.');
       activity.append(check);
-      if (pending.not_found_at && Date.now() / 1000 - pending.not_found_at >= 120 &&
-          Date.now() / 1000 - pending.at >= 300) {
-        const retry = el('button', 'Recheck and queue retry', 'secondary');
-        retry.type = 'button';
-        retry.onclick = () => {
-          if (window.confirm('Retry only if Gmail still cannot find the original email?')) {
-            action('reconcile', {id:p.id, retry:true}, 'Retry checked.');
-          }
-        };
-        activity.append(retry);
-      } else if (pending.not_found_at) {
-        activity.append(el('p', 'If Gmail is still indexing the message, wait a few minutes before checking again.', 'hint'));
+      if (pending.not_found_at) {
+        activity.append(el('p', 'The original message was not found. Check the provider before treating it as failed.', 'hint'));
       }
     }
   }

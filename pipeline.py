@@ -419,7 +419,7 @@ def queue(state, p, data, live, now, *, sender_override=None):
     signature_html = mailbox.get('signature_html') or '<br>'.join(escape(line) for line in signature.splitlines())
     image_markup = signature_image_html(mailbox.get('signature_image'))
     if image_markup:
-        signature_html = (signature_html + '<br>' if signature_html else '') + image_markup
+        signature_html += '<div>' + image_markup + '</div>'
     supplied_html = data.get('html_bodies')
     if supplied_html is None and image_markup and followups is not None and any(signature_flags):
         supplied_html = ['<p>' + escape(message).replace('\n', '<br>') + '</p>'
@@ -429,14 +429,30 @@ def queue(state, p, data, live, now, *, sender_override=None):
     def signed(text, enabled, formatted=False):
         block = signature_html if formatted else signature
         if token.search(text):
-            if formatted:
-                inline = '<br>'.join(escape(line) for line in signature.splitlines())
-                if image_markup:
-                    inline = (inline + '<br>' if inline else '') + image_markup
-                return re.sub(r'(<p>\s*\{\{\s*signature\s*\}\}\s*</p>)|\{\{\s*signature\s*\}\}',
-                              lambda match: (block if match[1] else inline) if enabled else '', text, flags=re.I)
-            return token.sub(lambda _: block if enabled else '', text)
-        return text + ('<br><br>' if formatted else '\n\n') + block if enabled and block else text
+            inserted = False
+
+            def replace(match):
+                nonlocal inserted
+                if inserted or not enabled:
+                    return ''
+                inserted = True
+                if formatted and not match[1] and image_markup:
+                    # Keep the logo block outside an inline placeholder.
+                    return '<br>'.join(escape(line) for line in signature.splitlines())
+                return block
+
+            pattern = r'(<p>\s*\{\{\s*signature\s*\}\}\s*</p>)|\{\{\s*signature\s*\}\}' if formatted else token
+            rendered = re.sub(pattern,replace,text,flags=re.I if formatted else 0)
+            if formatted and inserted and image_markup and image_markup not in rendered:
+                rendered += '<div>' + image_markup + '</div>'
+            return rendered
+        if enabled and block:
+            if formatted and text.rstrip().endswith(block):
+                return text
+            if not formatted and (text.strip() == block.strip() or text.rstrip().endswith('\n' + block.strip())):
+                return text
+            return text + ('<br><br>' if formatted else '\n\n') + block
+        return text
 
     if data.get('delays') is not None:
         subject = personalize(state, p, subject)
@@ -503,12 +519,13 @@ def send_test(state, prospect, data):
         raise ValueError('This mailbox has reached its limit of five test emails today.')
     token = get_token(state, box)
     counts[key] = counts.get(key, 0) + 1
-    billing.spend(state,'emails')
+    message_id = make_msgid(domain='sales-agent.local')
+    billing.spend(state,'emails',key='test:' + message_id)
     state['test_sends'] = {'date': date, 'counts': counts}
     save(state)
     try:
         providers.send(token, box['email'], {'email':box['email']}, '[Test] ' + sample['subject'][:193],
-                       sample['draft'], make_msgid(domain='sales-agent.local'), sender_name=box['name'],
+                       sample['draft'], message_id, sender_name=box['name'],
                        html_body=(sample.get('html_bodies') or [None])[0])
     except (RuntimeError, KeyError, ValueError) as error:
         raise ValueError('The mailbox did not confirm the test. Check the mailbox before trying again.') from error
@@ -531,6 +548,10 @@ def complete_send(state, prospect, message_id, sent_at, thread=None):
     delay = delays[prospect['sent']] if prospect['sent'] < len(delays) else 3
     prospect.update(last_message=message_id, sent=prospect['sent'] + 1, status='Waiting', due=sent_at + delay * DAY)
     prospect.pop('pending_send', None)
+    for event in reversed(prospect.get('send_events',[])):
+        if event['id'] == message_id:
+            event.update(outcome='accepted',accepted_at=sent_at,provider_id=thread)
+            break
     if prospect['sent'] - 1 >= min(prospect['cap'], campaign_for(state,prospect)['cap']):
         apply_reply(prospect, 'Cap reached')
     save(state)
@@ -544,8 +565,8 @@ def reconcile_send(state, prospect, retry=False):
     if not box or not box.get('tokens'):
         raise ValueError('Reconnect the original sending mailbox before checking delivery.')
     now = time.time()
-    if retry and (not pending.get('not_found_at') or now - pending['not_found_at'] < 120 or now - pending['at'] < 300):
-        raise ValueError('Check for the original message first and wait for Gmail indexing before retrying.')
+    if retry:
+        raise ValueError('ProsLoop cannot retry an uncertain delivery. Confirm the outcome with your mailbox provider.')
     token = get_token(state, box)
     if isinstance(token,dict):
         raise ValueError('Delivery is uncertain. Check your SMTP logs manually. Automatic retry is disabled to avoid duplicates.')
@@ -555,12 +576,6 @@ def reconcile_send(state, prospect, retry=False):
         complete_send(state, prospect, pending['id'], sent_at, match['threadId'])
         prospect['reply'] = ''
         state['notice'] = 'Original email found in Gmail. Delivery recorded without resending.'
-    elif retry:
-        if box.get('paused') or box.get('error'):
-            raise ValueError('Resume or reconnect the sending mailbox first.')
-        prospect.update(status='Queued', due=now, reply='')
-        prospect.pop('pending_send', None)
-        state['notice'] = 'Retry queued. ProsLoop will use the original mailbox and normal sending limits.'
     else:
         pending.setdefault('not_found_at', now)
         state['notice'] = 'The original email was not found in Gmail. Sending remains paused for this lead.'
@@ -614,6 +629,38 @@ def permitted_day(state,now):
     return datetime.fromtimestamp(now,ZoneInfo(settings.get('timezone','UTC'))).weekday() in settings.get('days',list(range(7)))
 
 
+def campaign_attempts(state, date, campaign_id, demo=False):
+    # Older daily entries lack a campaign ID. Count them conservatively until reset.
+    return sum(attempt[0] == date and attempt[1] == demo
+               and (len(attempt) < 4 or attempt[3] == campaign_id)
+               for attempt in state['attempts'])
+
+
+def reserve_send(state, prospect, key, campaign_id, now, message_id):
+    date = datetime.fromtimestamp(now, timezone.utc).date().isoformat()
+    if prospect['demo']:
+        state['attempts'].append([date, True, key, campaign_id])
+        prospect.update(status='Delivery needs review', due=None)
+        save(state)
+        return True
+    with billing.ledger() as db:
+        data = db.execute('SELECT data FROM workspace WHERE id=1').fetchone()
+        saved = json.loads(data[0]) if data else {}
+        current = next((row for row in saved.get('prospects',[]) if row['id']==prospect['id']),None)
+        if (not current or current['status'] not in READY or current['sent'] != prospect['sent']
+                or current.get('approved_sender') != prospect.get('approved_sender')
+                or [a for a in saved.get('attempts',[]) if a[0] == date] != state['attempts']):
+            return False
+        billing.charge(state,'emails',db,'send:' + message_id)
+        state['attempts'].append([date,False,key,campaign_id])
+        event = {'id':message_id,'at':now,'step':prospect['sent'],'sender':key,
+                 'campaign_id':campaign_id,'outcome':'uncertain'}
+        prospect.update(status='Delivery needs review',due=None,pending_send=event)
+        prospect.setdefault('send_events',[]).append(event)
+        save(state,transaction=db)
+        return True
+
+
 def sending_blocker(state, prospect, live, counts, attempts, credits, now):
     if prospect['status'] not in READY:
         return ''
@@ -647,6 +694,59 @@ def sending_blocker(state, prospect, live, counts, attempts, credits, now):
     if attempts >= min(campaign['daily'], prospect.get('approved_daily', campaign['daily'])):
         return 'Daily campaign limit reached · resets at 00:00 UTC'
     return 'Waiting for the next scheduler check'
+
+
+BLOCK_CODES = {
+    'Live sending is disabled':'LIVE_DISABLED',
+    'Campaign paused by your plan':'CAMPAIGN_PAUSED',
+    'Reconnect sending mailbox':'MAILBOX_DISCONNECTED',
+    'Mailbox authorization setup needs attention':'MAILBOX_AUTH_CONFIGURATION',
+    'Inbox sync delayed · retrying automatically':'MAILBOX_SYNC_DELAYED',
+    'Sending mailbox paused':'MAILBOX_PAUSED',
+    'Sending mailbox exceeds plan limit':'MAILBOX_PLAN_LIMIT',
+    'Monthly sending allowance reached':'MONTHLY_ALLOWANCE_REACHED',
+    'Outside scheduled sending days':'OUTSIDE_SENDING_DAYS',
+    'Daily mailbox limit reached · resets at 00:00 UTC':'MAILBOX_DAILY_LIMIT_REACHED',
+    'Daily campaign limit reached · resets at 00:00 UTC':'CAMPAIGN_DAILY_LIMIT_REACHED',
+    'Waiting for the next scheduler check':'AWAITING_WORKER',
+}
+
+
+def next_sending_day(state, start):
+    # Hourly increments handle local day changes across fractional offsets and DST.
+    if permitted_day(state,start):
+        return start
+    end = start + 8 * DAY
+    low, high = start, start + 3600
+    while high <= end and not permitted_day(state,high):
+        low, high = high, high + 3600
+    if high > end:
+        return None
+    low, high = int(low), int(high)
+    while high - low > 1:
+        midpoint = (high + low) // 2
+        if permitted_day(state,midpoint):
+            high = midpoint
+        else:
+            low = midpoint
+    return high
+
+
+def queue_details(state, row, live, counts, credits, now):
+    date = datetime.fromtimestamp(now,timezone.utc).date().isoformat()
+    attempts = campaign_attempts(state,date,row.get('campaign_id','main'),row['demo'])
+    reason = sending_blocker(state,row,live,counts,attempts,credits,now)
+    code = BLOCK_CODES.get(reason,'SCHEDULED')
+    due = row.get('due')
+    next_at = due
+    if code in {'MAILBOX_DAILY_LIMIT_REACHED','CAMPAIGN_DAILY_LIMIT_REACHED'}:
+        next_at = next_sending_day(state,(int(now)//DAY+1)*DAY)
+    elif code == 'OUTSIDE_SENDING_DAYS':
+        next_at = next_sending_day(state,max(now,due or 0))
+    elif code not in {'SCHEDULED','AWAITING_WORKER'}:
+        next_at = None
+    return {'id':row['id'],'status':row['status'],'sender':row.get('approved_sender',''),
+            'step':row['sent'],'due':due,'next_eligible_at':next_at,'blocker':code,'reason':reason}
 
 
 def tick(state, live=False, now=None):
@@ -700,26 +800,21 @@ def tick(state, live=False, now=None):
         if p['due'] > now or (not p['demo'] and not (live and key in tokens)):
             continue
         limit = min(campaign['daily'], p.get('approved_daily', campaign['daily']))
-        if sum(a[1] == p['demo'] for a in state['attempts']) >= limit:
+        if campaign_attempts(state,date,campaign_id,p['demo']) >= limit:
             continue
         if not p['demo']:
             mailbox_limit = min(boxes[key]['daily'], p.get('approved_mailbox_daily') or boxes[key]['daily'])
             if counts.get(key, 0) >= mailbox_limit:
                 continue
-        if not p['demo']:
-            try:
-                billing.spend(state,'emails')
-            except ValueError:
-                state['notice'] = 'Monthly sending allowance reached. Reply tracking remains active.'
-                break
         message_id = make_msgid(domain='sales-agent.local')
-        state['attempts'].append([date, p['demo'], key])
+        try:
+            if not reserve_send(state,p,key,campaign_id,now,message_id):
+                return
+        except ValueError:
+            state['notice'] = 'Monthly sending allowance reached. Reply tracking remains active.'
+            break
         if not p['demo']:
             counts[key] = counts.get(key, 0) + 1
-        p.update(status='Delivery needs review', due=None)
-        if not p['demo']:
-            p['pending_send'] = {'id': message_id, 'at': now}
-        save(state)
         thread = None
         if not p['demo']:
             try:
@@ -732,9 +827,10 @@ def tick(state, live=False, now=None):
                                         if p['sent'] else p['draft'], message_id, **formatting)
                 thread = result['threadId']
             except (RuntimeError, ValueError, KeyError) as error:
-                p['reply'] = str(error)
+                p['pending_send']['error_category'] = type(error).__name__
+                p['reply'] = 'The provider did not confirm acceptance. Check delivery before retrying.'
                 save(state)
                 continue
-        complete_send(state, p, message_id, now, thread)
+        complete_send(state, p, message_id, time.time(), thread)
     state['scheduler_at'] = time.time()
     save(state)

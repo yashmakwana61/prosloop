@@ -43,11 +43,10 @@ def public(state, *, include_setup=True):
     date = datetime.now(timezone.utc).date().isoformat()
     usage = p.daily_usage(state, date)
     now = time.time()
-    demo_attempts = sum(a[0] == date and a[1] for a in state['attempts'])
     real_attempts = sum(usage.values())
-    scheduled = {row['id']: p.sending_blocker(state, row, LIVE, usage,
-                 demo_attempts if row['demo'] else real_attempts, view['remaining']['emails'], now)
-                 for row in state['prospects'] if row['status'] in p.READY}
+    queue = {row['id']:p.queue_details(state,row,LIVE,usage,view['remaining']['emails'],now)
+             for row in state['prospects'] if row['status'] in p.READY}
+    scheduled = {key:detail['reason'] for key,detail in queue.items()}
     return {**{key: state[key] for key in ('profile', 'campaign', 'prospects', 'sender', 'notice')},
             'draft_senders': {row['id']:p.draft_sender(state,row) for row in state['prospects'] if row['status']=='Draft'},
             'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
@@ -57,7 +56,7 @@ def public(state, *, include_setup=True):
             **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
             'sending': p.sending_settings(state), 'next_sender': p.selected_mailbox(state),
             'scheduler_at': state.get('scheduler_at'),
-            'daily_send_attempts': real_attempts, 'scheduled_status':scheduled,
+            'daily_send_attempts': real_attempts, 'scheduled_status':scheduled,'queue_details':queue,
             'booking': {key: state.get('calendly', {}).get(key) for key in ('enabled', 'last_received')},
             'board_order': state.get('board_order', []),
             'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': mailbox_verifier.available(),
@@ -90,6 +89,8 @@ def verify_prospect_mailbox(state, prospect_id):
         raise ValueError('Choose a real prospect.')
     cached = (prospect.get('bouncer_check') in ('deliverable','undeliverable','risky','unknown')
               and time.time() - prospect.get('mailbox_checked_at',0) < 900)
+    cached = cached or (bool(prospect.get('mailbox_check'))
+                        and time.time() - prospect.get('mailbox_checked_at',0) < 120)
     if not cached:
         if os.getenv('BOUNCER_API_KEY'):
             billing.allowance(state,'verification')
@@ -99,8 +100,10 @@ def verify_prospect_mailbox(state, prospect_id):
         prospect.update(mailbox_check=result,bouncer_check=bouncer,mailbox_checked_at=int(time.time()))
         if bouncer == 'deliverable':
             prospect['verification'] = 'valid'
-        elif bouncer == 'undeliverable':
+        elif bouncer == 'undeliverable' or result == 'invalid':
             prospect['verification'] = 'invalid'
+        elif bouncer in {'risky','unknown'}:
+            prospect['verification'] = bouncer
     return {key:prospect.get(key) for key in ('id','verification','mailbox_check','bouncer_check')}
 
 
