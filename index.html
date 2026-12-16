@@ -21,6 +21,7 @@
       <a href="#lists"><span aria-hidden="true">☷</span> Lists</a>
       <a href="#company"><span aria-hidden="true">◫</span> Settings</a>
       <a href="#reports">Reports</a>
+      <a id="admin-link" href="#admin" hidden>Admin</a>
       <a href="#billing"><span aria-hidden="true">◈</span> Billing</a>
     </nav>
     <div class="sidebar-footer">
@@ -35,11 +36,13 @@
     <div id="notice" role="status" aria-live="polite"></div>
     <section id="billing" hidden></section>
     <section id="reports" hidden></section>
+    <section id="admin" hidden></section>
+    <section id="data" hidden></section>
     <section id="campaigns" hidden></section>
     <section id="lists" hidden></section>
     <section id="onboard" hidden></section>
     <section id="company" hidden>
-      <header class="page-head"><div><h1>Settings</h1><p class="intro">Manage your company profile, sending mailbox, and connectors.</p></div><div class="actions"><a href="#billing">Subscription &amp; billing</a><a class="button" href="#onboard">Guided setup</a></div></header>
+      <header class="page-head"><div><h1>Settings</h1><p class="intro">Manage your company profile, sending mailbox, and connectors.</p></div><div class="actions"><a href="#billing">Subscription &amp; billing</a><a href="#data">Data controls</a><a class="button" href="#onboard">Guided setup</a></div></header>
       <div class="setup-layout">
         <form id="profile" class="panel">
           <h2>Company profile</h2>
@@ -199,6 +202,7 @@
           <div class="actions pipeline-bulk" id="pipeline-bulk" hidden>
             <label>Add selected to list <select id="bulk-list" aria-label="Mailing list"></select></label>
             <button type="button" id="bulk-list-add" class="secondary">Add to list</button>
+            <button type="button" id="bulk-delete-contacts" class="secondary">Delete selected leads</button>
             <span id="bulk-count" aria-live="polite"></span>
             <button type="button" id="bulk-select-visible" class="secondary">Select page</button>
             <button type="button" id="bulk-clear" class="secondary">Clear selection</button>

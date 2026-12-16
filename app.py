@@ -16,6 +16,7 @@ import mail_transport
 import onboarding
 import reports
 import contact_lists
+import workspace_data
 import payments
 import campaign_setup
 import integrations
@@ -66,6 +67,7 @@ def public(state, *, include_setup=True):
             'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': mailbox_verifier.available() or bool(state.get('bouncer_connection')),
             'bouncer':{'connected':bool(state.get('bouncer_connection')),'included':bool(os.getenv('BOUNCER_API_KEY'))},
             'reports':reports.public(state),
+            'admin':workspace_data.is_admin(Path(p.database_path()).stem) and ORIGIN.startswith('https:'),
             'research': True, 'sandbox': os.getenv('LOOP_DRAFT_SANDBOX') == '1',
             'campaigns':contact_lists.overview(state), 'contact_lists':contact_lists.public(state),
             'list_availability':{row['id']:contact_lists.availability(state,row) for row in state['prospects'] if not row['demo']}, 'microsoft':mail_transport.microsoft_ready(),
@@ -394,6 +396,22 @@ class Handler(BaseHTTPRequestHandler):
                         p.queue(state, sample, dict(data, followups=[], delays=[]), False, 0)
                         fragment = sample['html_bodies'][0]
                     return self.respond(200, {'html':providers.styled_email(fragment)})
+                if path == '/api/data/delete-contacts':
+                    if data.get('confirm') != 'DELETE CONTACTS':
+                        raise ValueError('Confirm contact deletion first.')
+                    workspace_data.delete_contacts(state,data.get('prospect_ids'))
+                    p.save(state)
+                    return self.respond(200,public(state))
+                if path == '/api/lists/delete':
+                    index = contact_lists.public(state)
+                    identifier = data.get('id')
+                    if data.get('revision') != index['revision'] or data.get('confirm') != 'DELETE LIST':
+                        raise ValueError('Reload the list and confirm deletion.')
+                    if not isinstance(identifier,str) or identifier not in contact_lists.lists(state):
+                        raise ValueError('Choose an existing list.')
+                    del contact_lists.lists(state)[identifier]
+                    p.save(state)
+                    return self.respond(200,public(state))
                 if path in {'/api/lists/save','/api/lists/review'}:
                     if path.endswith('/review'):
                         contact_lists.review(state,data)
