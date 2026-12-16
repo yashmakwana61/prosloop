@@ -13,6 +13,7 @@ PROFILE = {'company': 'Company name', 'website': 'Company website',
 MAX_PROSPECTS = 25 if os.getenv('LOOP_DRAFT_SANDBOX') == '1' else 20
 LIMITS = {'count': (1, MAX_PROSPECTS, 'Prospect count'), 'daily': (1, 25, 'Daily email limit'),
           'cap': (0, 5, 'Follow-up cap')}
+HOURS = {'start_hour':(0,23),'end_hour':(1,24)}
 
 
 def text_field(data, key, label):
@@ -50,6 +51,14 @@ def campaign_values(data, partial=False):
         if type(value) not in (str, int) or not str(value).isdigit() or not low <= int(value) <= high:
             raise ValueError(f'{label} must be between {low} and {high}.')
         result[key] = int(value)
+    for key, (low, high) in HOURS.items():
+        if key in data:
+            value = data[key]
+            if type(value) not in (str,int) or not str(value).isdigit() or not low <= int(value) <= high:
+                raise ValueError('Enter sending hours from 0 to 24.')
+            result[key] = int(value)
+    if result.get('start_hour',0) >= result.get('end_hour',24):
+        raise ValueError('The sending window must end after it starts.')
     return result
 
 
@@ -60,7 +69,7 @@ def stamp(value):
 def revision(state):
     return stamp([state['profile'], state['campaign'], pipeline.sending_settings(state),
                   state.get('setup', {}),state.get('onboarding',{}),state.get('campaign_id','main'),[(k,b.get('name'),b.get('signature'),b.get('signature_html'),b.get('signature_image'),b.get('removed'),b.get('daily'),
-                               b.get('paused'), bool(b.get('tokens')), bool(b.get('error')))
+                               b.get('paused'), b.get('limit_mode','custom'), bool(b.get('tokens')), bool(b.get('error')))
                                for k,b in state.get('mailboxes',{}).items()]])
 
 
@@ -82,7 +91,7 @@ def save(state, data):
         state['profile'] = profile_values({**state['profile'], **values}, partial=True)
     if 'campaign' in patch:
         values = patch['campaign']
-        if not isinstance(values, dict) or values.keys() - (LIMITS.keys() | TARGET_FIELDS.keys() | {'geo'}):
+        if not isinstance(values, dict) or values.keys() - (LIMITS.keys() | HOURS.keys() | TARGET_FIELDS.keys() | {'geo'}):
             raise ValueError('Use changes.campaign with these fields: ' + ', '.join(['geo', *LIMITS, *TARGET_FIELDS]) + '.')
         state['campaign'] = campaign_values({**state['campaign'], **values}, partial=True)
     if 'sender' in patch:
@@ -168,9 +177,9 @@ def review(state, live):
                           'verification': row.get('verification'), 'subject': subject, 'messages': messages,
                           'formatted': formatted, 'delays': payload['delays'],
                           'sender': assigned, 'sender_email':assigned_box.get('email',''),
-                          'sender_name':assigned_box.get('name',''), 'sender_daily':assigned_box.get('daily')})
+                          'sender_name':assigned_box.get('name',''), 'sender_daily':pipeline.mailbox_daily(assigned_box) if assigned_box else None})
     sending = {'id': key, 'email': mailbox.get('email', ''), 'name': mailbox.get('name', ''), 'mode': 'rotate' if rotate else 'single',
-               'connected': connected, 'daily': mailbox.get('daily')}
+               'connected': connected, 'daily': pipeline.mailbox_daily(mailbox) if mailbox else None}
     result = {'revision': revision(state), 'started': 'setup' in state, 'selected': selected,
               'company': state['profile'], 'campaign': state['campaign'], 'sender': sending,
               'prospects': prospects, 'errors': errors, 'last_authorized': draft.get('last_authorized', 0)}

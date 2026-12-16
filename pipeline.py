@@ -136,7 +136,7 @@ def selected_mailbox(state, assignments=()):
     if selected['mode'] == 'single':
         return eligible[0]
     usage = daily_usage(state, datetime.now(timezone.utc).date().isoformat())
-    eligible = [key for key in eligible if usage.get(key, 0) < boxes[key]['daily']] or eligible
+    eligible = [key for key in eligible if usage.get(key, 0) < mailbox_daily(boxes[key])] or eligible
     assigned = {key: 0 for key in eligible}
     for prospect in state['prospects']:
         key = (prospect.get('approved_sender') or prospect.get('draft_sender', '')).lower()
@@ -145,7 +145,7 @@ def selected_mailbox(state, assignments=()):
     for key in assignments:
         if key in assigned:
             assigned[key] += 1
-    return min(eligible, key=lambda key: assigned[key] / boxes[key]['daily'])
+    return min(eligible, key=lambda key: assigned[key] / mailbox_daily(boxes[key]))
 
 
 def available_sender(state, key):
@@ -548,6 +548,18 @@ def complete_send(state, prospect, message_id, sent_at, thread=None):
     delay = delays[prospect['sent']] if prospect['sent'] < len(delays) else 3
     prospect.update(last_message=message_id, sent=prospect['sent'] + 1, status='Waiting', due=sent_at + delay * DAY)
     prospect.pop('pending_send', None)
+    if not prospect['demo']:
+        box = mailboxes(state).get(prospect.get('approved_sender','').lower())
+        if box is not None:
+            accepted = box.get('health_accepted',0) + 1
+            box['health_accepted'] = accepted
+            if accepted % 100 == 0:
+                rows = [p for p in state['prospects'] if p.get('approved_sender','').lower() == prospect['approved_sender'].lower()]
+                unresolved = sum(p['status']=='Delivery needs review' for p in rows)
+                bounces = sum(p['status']=='Bounced' for p in rows)
+                issue = box.get('sync_issue') or ''
+                box['health_check'] = {'at':sent_at,'accepted':accepted,'uncertain':unresolved,'bounced':bounces,
+                                       'sync_issue':issue,'status':'Needs attention' if unresolved or bounces or issue else 'No alerts'}
     for event in reversed(prospect.get('send_events',[])):
         if event['id'] == message_id:
             event.update(outcome='accepted',accepted_at=sent_at,provider_id=thread)
@@ -623,6 +635,25 @@ def campaign_allowed(state, key):
     return key in slots[:billing.PLANS[billing.plan_name(state)]['campaigns']]
 
 
+MAILBOX_GAP = 300
+MANAGED_DAILY = 25
+
+
+def mailbox_daily(box):
+    return MANAGED_DAILY if box.get('limit_mode') == 'managed' else box['daily']
+
+
+def next_mailbox_attempt(box):
+    return box.get('last_attempt_at', 0) + MAILBOX_GAP
+
+
+def within_sending_hours(state, campaign, now):
+    from zoneinfo import ZoneInfo
+    timezone_name = state.get('onboarding', {}).get('timezone', 'UTC')
+    hour = datetime.fromtimestamp(now, ZoneInfo(timezone_name)).hour
+    return campaign.get('start_hour', 0) <= hour < campaign.get('end_hour', 24)
+
+
 def permitted_day(state,now):
     from zoneinfo import ZoneInfo
     settings=state.get('onboarding',{})
@@ -651,7 +682,11 @@ def reserve_send(state, prospect, key, campaign_id, now, message_id):
                 or current.get('approved_sender') != prospect.get('approved_sender')
                 or [a for a in saved.get('attempts',[]) if a[0] == date] != state['attempts']):
             return False
+        box = mailboxes(state)[key]
+        if now < next_mailbox_attempt(box):
+            return False
         billing.charge(state,'emails',db,'send:' + message_id)
+        box['last_attempt_at'] = now
         state['attempts'].append([date,False,key,campaign_id])
         event = {'id':message_id,'at':now,'step':prospect['sent'],'sender':key,
                  'campaign_id':campaign_id,'outcome':'uncertain'}
@@ -687,7 +722,11 @@ def sending_blocker(state, prospect, live, counts, attempts, credits, now):
             return 'Monthly sending allowance reached'
         if not permitted_day(state, now):
             return 'Outside scheduled sending days'
-        if due and due <= now and counts.get(key, 0) >= min(box['daily'], prospect.get('approved_mailbox_daily') or box['daily']):
+        if not within_sending_hours(state,campaign,now):
+            return 'Outside campaign sending hours'
+        if (due or 0) <= now < next_mailbox_attempt(box):
+            return 'Waiting for mailbox spacing'
+        if due and due <= now and counts.get(key, 0) >= min(mailbox_daily(box), prospect.get('approved_mailbox_daily') or mailbox_daily(box)):
             return 'Daily mailbox limit reached · resets at 00:00 UTC'
     if due and due > now:
         return ''
@@ -706,26 +745,31 @@ BLOCK_CODES = {
     'Sending mailbox exceeds plan limit':'MAILBOX_PLAN_LIMIT',
     'Monthly sending allowance reached':'MONTHLY_ALLOWANCE_REACHED',
     'Outside scheduled sending days':'OUTSIDE_SENDING_DAYS',
+    'Outside campaign sending hours':'OUTSIDE_SENDING_HOURS',
+    'Waiting for mailbox spacing':'MAILBOX_PACING',
     'Daily mailbox limit reached · resets at 00:00 UTC':'MAILBOX_DAILY_LIMIT_REACHED',
     'Daily campaign limit reached · resets at 00:00 UTC':'CAMPAIGN_DAILY_LIMIT_REACHED',
     'Waiting for the next scheduler check':'AWAITING_WORKER',
 }
 
 
-def next_sending_day(state, start):
+def next_sending_day(state, start, campaign):
     # Hourly increments handle local day changes across fractional offsets and DST.
-    if permitted_day(state,start):
+    def allowed(at):
+        return permitted_day(state,at) and within_sending_hours(state,campaign,at)
+
+    if allowed(start):
         return start
     end = start + 8 * DAY
     low, high = start, start + 3600
-    while high <= end and not permitted_day(state,high):
+    while high <= end and not allowed(high):
         low, high = high, high + 3600
     if high > end:
         return None
     low, high = int(low), int(high)
     while high - low > 1:
         midpoint = (high + low) // 2
-        if permitted_day(state,midpoint):
+        if allowed(midpoint):
             high = midpoint
         else:
             low = midpoint
@@ -738,11 +782,14 @@ def queue_details(state, row, live, counts, credits, now):
     reason = sending_blocker(state,row,live,counts,attempts,credits,now)
     code = BLOCK_CODES.get(reason,'SCHEDULED')
     due = row.get('due')
+    campaign = campaign_for(state,row)
     next_at = due
     if code in {'MAILBOX_DAILY_LIMIT_REACHED','CAMPAIGN_DAILY_LIMIT_REACHED'}:
-        next_at = next_sending_day(state,(int(now)//DAY+1)*DAY)
-    elif code == 'OUTSIDE_SENDING_DAYS':
-        next_at = next_sending_day(state,max(now,due or 0))
+        next_at = next_sending_day(state,(int(now)//DAY+1)*DAY,campaign)
+    elif code in {'OUTSIDE_SENDING_DAYS','OUTSIDE_SENDING_HOURS'}:
+        next_at = next_sending_day(state,max(now,due or 0),campaign)
+    elif code == 'MAILBOX_PACING':
+        next_at = next_sending_day(state,next_mailbox_attempt(mailboxes(state)[row['approved_sender'].lower()]),campaign)
     elif code not in {'SCHEDULED','AWAITING_WORKER'}:
         next_at = None
     return {'id':row['id'],'status':row['status'],'sender':row.get('approved_sender',''),
@@ -795,7 +842,7 @@ def tick(state, live=False, now=None):
             save(state)
             continue
         key = p.get('approved_sender', '').lower()
-        if not p['demo'] and not permitted_day(state,now):
+        if not p['demo'] and (not permitted_day(state,now) or not within_sending_hours(state,campaign,now)):
             continue
         if p['due'] > now or (not p['demo'] and not (live and key in tokens)):
             continue
@@ -803,7 +850,10 @@ def tick(state, live=False, now=None):
         if campaign_attempts(state,date,campaign_id,p['demo']) >= limit:
             continue
         if not p['demo']:
-            mailbox_limit = min(boxes[key]['daily'], p.get('approved_mailbox_daily') or boxes[key]['daily'])
+            if now < next_mailbox_attempt(boxes[key]):
+                continue
+            effective_daily = mailbox_daily(boxes[key])
+            mailbox_limit = min(effective_daily, p.get('approved_mailbox_daily') or effective_daily)
             if counts.get(key, 0) >= mailbox_limit:
                 continue
         message_id = make_msgid(domain='sales-agent.local')

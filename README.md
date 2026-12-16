@@ -197,6 +197,20 @@ source evidence to write personalized sequences, and save the sequences as draft
 Review them in **Pipeline** and use **Verify mailbox** in ProsLoop. Live sending
 still requires mailbox verification and explicit authorization.
 
+### Paced sending
+
+Set an opening and closing hour in Campaign, using the workspace time zone.
+A mailbox waits five minutes between live outreach attempts across campaigns.
+Managed pacing uses a ProsLoop ceiling of 25 attempts per mailbox per UTC day.
+Custom mode uses the saved mailbox cap. Existing approvals still retain their
+approved caps. Provider limits are published estimates and account restrictions
+may be lower. Follow-ups use the same schedule and original mailbox.
+
+After every 100 newly recorded accepted sends, the mailbox health snapshot
+summarizes recorded bounces, uncertain deliveries, and inbox-sync status.
+This readout uses the workspace's existing signals. Inbox placement and spam
+complaint telemetry require separate provider integrations.
+
 ### Sending diagnostics
 
 `get_sending_diagnostics` and `get_mailbox_rotation_status` are read-only tools

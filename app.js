@@ -94,7 +94,7 @@ async function action(path, data = {}, success = 'Saved.') {
   finally { busy = false; }
 }
 function fillSettings() {
-  for (const [selector, values] of [['#profile', state.profile], ['#settings', state.campaign]]) {
+  for (const [selector, values] of [['#profile', state.profile], ['#settings', {start_hour:0,end_hour:24,...state.campaign}]]) {
     const form = $(selector);
     for (const input of form.elements) {
       if (input.name) input.value = values[input.name] ?? '';
@@ -242,6 +242,38 @@ function mailboxStatus(mailbox) {
   return !mailbox.connected ? 'Reconnect required' : mailbox.paused ? 'Paused' : 'Connected';
 }
 
+const providerLimits = {
+  Hostinger: [
+    'Hostinger Mail publishes 1,000 messages per mailbox per rolling 24 hours for Business Starter and 3,000 for Business Standard or Premium. Trial limits can be lower.',
+    'https://www.hostinger.com/support/4625828-parameters-and-limits-of-hostinger-email/'
+  ],
+  Gmail: [
+    'Google publishes 500 outgoing messages per day for personal Gmail and typically 2,000 for Workspace. Trial and account-specific limits can be lower.',
+    'https://support.google.com/google-workspace-individual/answer/12921167?hl=en'
+  ],
+  Microsoft: [
+    'Exchange Online publishes limits in recipients and messages, including 10,000 recipients per rolling 24 hours and 30 messages per minute for standard plans. Tenant and policy limits may also apply.',
+    'https://learn.microsoft.com/office365/servicedescriptions/exchange-online-service-description/exchange-online-limits'
+  ]
+};
+
+function mailboxLimitNotice(box) {
+  const notice = el('p', undefined, 'hint');
+  notice.append(el('strong', 'Email provider limits'), document.createElement('br'));
+  const guidance = providerLimits[box.provider];
+  if (guidance) {
+    const link = el('a', 'Provider documentation');
+    link.href = guidance[1];
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    notice.append(guidance[0] + ' ', link, document.createElement('br'));
+  } else {
+    notice.append('Check your mail provider account for its sending limits.', document.createElement('br'));
+  }
+  notice.append('Your provider enforces its own quota across mail clients. ProsLoop applies the daily limit you set below.');
+  return notice;
+}
+
 function renderMailboxCards(boxes) {
   const container = $('#mailbox-list');
   const open = [...container.querySelectorAll('details[open]')].map(row => row.dataset.mailbox);
@@ -253,7 +285,7 @@ function renderMailboxCards(boxes) {
     const identity = el('span');
     identity.append(el('strong', box.name || box.email), el('small', box.name ? box.email : box.kind));
     summary.append(identity, el('span', mailboxStatus(box), 'pill ' + (box.connected && !box.paused ? 'booked' : 'review')));
-    card.append(summary, el('p', `${box.used} of ${box.daily} sends used today`, 'hint'));
+    card.append(summary, el('p', `${box.used} of ${box.effective_daily ?? box.daily} sends used today`, 'hint'));
     card.append(el('p', box.last_sync ? 'Last inbox sync: ' + displayTime(box.last_sync) : 'No successful inbox sync yet.', 'hint'));
     if (box.sync_issue === 'delayed') {
       card.append(el('p','Sending is paused until inbox sync succeeds. ProsLoop retries automatically.','hint'));
@@ -270,12 +302,25 @@ function renderMailboxCards(boxes) {
     const limit = el('input');
     limit.type = 'number'; limit.min = 1; limit.max = 25; limit.required = true; limit.value = box.daily;
     limitLabel.append(limit);
+    const modeLabel = el('label', 'Mailbox sending mode');
+    const limitMode = el('select');
+    limitMode.add(new Option('Custom daily limit', 'custom'));
+    limitMode.add(new Option('Managed pacing (up to 25 per day)', 'managed'));
+    limitMode.value = box.limit_mode ?? 'custom';
+    limitMode.onchange = () => { limit.disabled = limitMode.value === 'managed'; };
+    limitMode.onchange();
+    modeLabel.append(limitMode);
+    const health = box.health_check;
+    if (health) card.append(el('p', health.status + ' at ' + health.accepted + ' accepted sends · ' +
+      health.bounced + ' bounced · ' + health.uncertain + ' uncertain', 'hint'));
+    if (box.next_attempt_at > Date.now() / 1000) card.append(el('p',
+      'Next mailbox slot ' + displayTime(box.next_attempt_at), 'hint'));
     const pauseLabel = el('label', 'Pause sending', 'mailbox-choice');
     const paused = el('input');
     paused.type = 'checkbox'; paused.checked = box.paused;
     pauseLabel.prepend(paused);
     const signatureEditor = el('div', undefined, 'mailbox-signature');
-    form.append(displayLabel, limitLabel, pauseLabel, el('div', 'Email signature', 'email-editor-label'), signatureEditor);
+    form.append(displayLabel, mailboxLimitNotice(box), modeLabel, limitLabel, pauseLabel, el('div', 'Email signature', 'email-editor-label'), signatureEditor);
     card.append(form);
     container.append(card);
     const signature = new Quill(signatureEditor, {theme:'snow', placeholder:'Name, role, company, and contact details',
@@ -326,7 +371,7 @@ function renderMailboxCards(boxes) {
     form.append(buttons);
     form.onsubmit = event => {
       event.preventDefault();
-      action('mailbox', {id:box.id, name:display.value, daily:limit.value, paused:paused.checked,
+      action('mailbox', {id:box.id, name:display.value, daily:limit.value, limit_mode:limitMode.value, paused:paused.checked,
         signature:signature.getText().slice(0,-1), signature_html:signature.getSemanticHTML(),
         signature_image:{url:imageUrl.value.trim(),alt:imageAlt.value.trim()}}, 'Mailbox saved.');
     };
@@ -352,9 +397,11 @@ function render(keepLead = false) {
     renderSenderChoices(sending.accounts, sending.mode);
   }
   const { daily, cap } = state.campaign;
+  const timezone = state.onboarding?.timezone || 'UTC';
+  const hours = ' Sending hours use ' + timezone + '. Each mailbox waits at least five minutes between attempts.';
   $('#campaign-summary').textContent = cap
-    ? `Up to ${daily} emails per day and ${cap} follow-up${cap === 1 ? '' : 's'} per prospect. The default delay is three days.`
-    : `Up to ${daily} emails per day. Only the initial email is sent.`;
+    ? `Up to ${daily} emails per day and ${cap} follow-up${cap === 1 ? '' : 's'} per prospect. The default delay is three days.` + hours
+    : `Up to ${daily} emails per day. Only the initial email is sent.` + hours;
   const current = state.prospects.filter(p => !p.demo && (p.campaign_id || 'main') === state.campaigns.find(c => c.active)?.id);
   const count = status => current.filter(p => p.status === status).length;
   const delayed = current.filter(p => {
@@ -1480,7 +1527,7 @@ function setupFields(selector) {
   }
   for (const input of form.elements) {
     input.required = false;
-    input.value = source.id === 'profile' ? state.profile[input.name] ?? '' : state.campaign[input.name] ?? '';
+    input.value = source.id === 'profile' ? state.profile[input.name] ?? '' : ({start_hour:0,end_hour:24,...state.campaign})[input.name] ?? '';
   }
   return form;
 }
@@ -1566,6 +1613,8 @@ function renderSetup() {
         saved.sender.mode === 'rotate' ? 'Distribute across selected mailboxes' :
           (saved.sender.email || 'No sending account') + ' · ' + (saved.sender.connected ? 'Connected' : 'Needs attention'),
         saved.campaign.daily + ' emails per day · up to ' + saved.campaign.cap + ' follow-ups per sequence',
+        'Sending hours ' + (saved.campaign.start_hour ?? 0) + ':00 to ' + (saved.campaign.end_hour ?? 24) +
+          ':00 (' + (state.onboarding?.timezone || 'UTC') + ') · five-minute mailbox spacing',
         saved.sender.mode !== 'rotate' && saved.sender.daily ? 'Mailbox limit: ' + saved.sender.daily + ' emails per day' : '']],
       ['prospects', 'Selected prospects and drafts', [saved.prospects.length + ' saved drafts selected']]
     ];
