@@ -15,6 +15,7 @@ import billing
 import mail_transport
 import onboarding
 import reports
+import contact_lists
 import payments
 import campaign_setup
 import integrations
@@ -66,7 +67,8 @@ def public(state, *, include_setup=True):
             'bouncer':{'connected':bool(state.get('bouncer_connection')),'included':bool(os.getenv('BOUNCER_API_KEY'))},
             'reports':reports.public(state),
             'research': True, 'sandbox': os.getenv('LOOP_DRAFT_SANDBOX') == '1',
-            'campaigns':onboarding.campaigns(state), 'microsoft':mail_transport.microsoft_ready(),
+            'campaigns':contact_lists.overview(state), 'contact_lists':contact_lists.public(state),
+            'list_availability':{row['id']:contact_lists.availability(state,row) for row in state['prospects'] if not row['demo']}, 'microsoft':mail_transport.microsoft_ready(),
             'billing': {**view, **payments.options(state)}, 'onboarding':state.get('onboarding',{}),
             'integrations': {'plan': dict(view['limits'],name=view['name']), 'usage': view['used'],
                              'ai_configured': bool(os.getenv('OPENAI_API_KEY'))} if ORIGIN.startswith('https://') else None}
@@ -392,6 +394,13 @@ class Handler(BaseHTTPRequestHandler):
                         p.queue(state, sample, dict(data, followups=[], delays=[]), False, 0)
                         fragment = sample['html_bodies'][0]
                     return self.respond(200, {'html':providers.styled_email(fragment)})
+                if path in {'/api/lists/save','/api/lists/review'}:
+                    if path.endswith('/review'):
+                        contact_lists.review(state,data)
+                    else:
+                        contact_lists.save(state,data)
+                    p.save(state)
+                    return self.respond(200,public(state))
                 if path == '/api/campaign/switch':
                     onboarding.switch(state,data)
                     p.save(state)

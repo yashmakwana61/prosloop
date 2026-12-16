@@ -17,7 +17,8 @@
     <a class="brand" href="/welcome"><img class="brand-logo brand-logo-light" src="/brand/prosloop-light.png" alt="ProsLoop"><img class="brand-logo brand-logo-dark" src="/brand/prosloop-dark.png" alt="ProsLoop"></a>
     <nav aria-label="Workspace">
       <a href="#pipeline"><span aria-hidden="true">▤</span> Pipeline</a>
-      <a href="#campaign"><span aria-hidden="true">◎</span> Campaign</a>
+      <a href="#campaigns"><span aria-hidden="true">◎</span> Campaigns</a>
+      <a href="#lists"><span aria-hidden="true">☷</span> Lists</a>
       <a href="#company"><span aria-hidden="true">◫</span> Settings</a>
       <a href="#reports">Reports</a>
       <a href="#billing"><span aria-hidden="true">◈</span> Billing</a>
@@ -34,6 +35,8 @@
     <div id="notice" role="status" aria-live="polite"></div>
     <section id="billing" hidden></section>
     <section id="reports" hidden></section>
+    <section id="campaigns" hidden></section>
+    <section id="lists" hidden></section>
     <section id="onboard" hidden></section>
     <section id="company" hidden>
       <header class="page-head"><div><h1>Settings</h1><p class="intro">Manage your company profile, sending mailbox, and connectors.</p></div><div class="actions"><a href="#billing">Subscription &amp; billing</a><a class="button" href="#onboard">Guided setup</a></div></header>
@@ -183,6 +186,9 @@
               <span class="search-glyph" aria-hidden="true"></span>
               <input id="pipeline-search" type="search" placeholder="Search name, company, role, or email">
             </label>
+            <label class="pipeline-select"><span class="pipeline-sr-only">Filter by campaign</span>
+              <select id="pipeline-campaign" aria-label="Filter by campaign"></select>
+            </label>
             <label class="pipeline-select"><span class="pipeline-sr-only">Email verification</span>
               <select id="pipeline-verification"><option value="all">All emails</option><option value="verified">Verified</option><option value="pending">Needs verification</option><option value="sample">Sample</option></select>
             </label>
@@ -191,6 +197,8 @@
             </label>
           </div>
           <div class="actions pipeline-bulk" id="pipeline-bulk" hidden>
+            <label>Add selected to list <select id="bulk-list" aria-label="Mailing list"></select></label>
+            <button type="button" id="bulk-list-add" class="secondary">Add to list</button>
             <span id="bulk-count" aria-live="polite"></span>
             <button type="button" id="bulk-select-visible" class="secondary">Select page</button>
             <button type="button" id="bulk-clear" class="secondary">Clear selection</button>

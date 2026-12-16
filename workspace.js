@@ -452,3 +452,118 @@ function drawWelcome(){
   form.onsubmit=e=>{e.preventDefault();if(step===4)move(4,{finish:true},'campaign');else move(step+1);};
 }
 
+
+function drawCampaigns(){
+  const root=$('#campaigns');
+  const header=el('header',undefined,'page-head');
+  header.append(el('h1','Campaigns'));
+  const create=el('form',undefined,'actions');
+  const name=inputRow('Campaign name','campaign_name');
+  name.lastChild.required=true;
+  name.lastChild.maxLength=70;
+  const createButton=el('button','Create campaign');
+  create.append(name,createButton);
+  create.onsubmit=async event=>{
+    event.preventDefault();
+    if(await action('campaign/switch',{revision:state.setup.revision,name:name.lastChild.value},'Campaign created.')){
+      fillSettings();
+      location.hash='setup/campaign';
+    }
+  };
+  header.append(create);
+  root.replaceChildren(header);
+  for(const campaign of state.campaigns){
+    const card=el('article',undefined,'panel');
+    const counts=campaign.counts||{};
+    card.append(el('h2',campaign.name),el('p',campaign.status+(campaign.active?' · Selected':'')),
+      el('p',(counts.prospects||0)+' prospects · '+(counts.accepted||0)+' provider-accepted · '+
+        (counts.Queued||0)+' queued · '+(counts.Waiting||0)+' awaiting follow-up'),
+      el('p',(counts.Draft||0)+' drafts · '+(counts['Reply to review']||0)+' replies to review · '+
+        (counts['Meeting booked']||0)+' meetings booked','hint'));
+    const links=el('div',undefined,'actions');
+    for(const [label,route] of [['Settings','campaign'],['Add from list','lists'],['Review drafts','setup/review']]){
+      const button=control(label,async()=>{
+        if(!campaign.active && !await action('campaign/switch',{revision:state.setup.revision,id:campaign.id},
+            'Campaign selected.')) return;
+        fillSettings();
+        location.hash=route;
+      });
+      button.disabled=!campaign.included;
+      links.append(button);
+    }
+    links.append(control('View pipeline',()=>{
+      const filter=$('#pipeline-campaign');
+      filter.value=campaign.id;
+      filter.onchange();
+      location.hash='pipeline';
+    }));
+    card.append(links);
+    root.append(card);
+  }
+}
+
+let activeContactList='';
+function drawContactLists(){
+  const root=$('#lists');
+  const header=el('header',undefined,'page-head');
+  header.append(el('h1','Mailing lists'));
+  const create=el('form',undefined,'actions');
+  const name=inputRow('List name','list_name');
+  name.lastChild.required=true;name.lastChild.maxLength=80;
+  create.append(name,el('button','Create list'));
+  create.onsubmit=async event=>{
+    event.preventDefault();
+    if(await action('lists/save',{action:'create',name:name.lastChild.value,
+      revision:state.contact_lists.revision},'List created.')){
+      activeContactList=state.contact_lists.lists.find(list=>list.name===name.lastChild.value.trim())?.id||'';
+      drawContactLists();
+    }
+  };
+  header.append(create);
+  root.replaceChildren(header);
+  const panel=el('div',undefined,'panel');
+  panel.append(el('p','Select contacts in Pipeline and use Add to list to fill a list.'));
+  panel.append(setupLink('Open Pipeline','pipeline'));
+  root.append(panel);
+  if(!state.contact_lists.lists.length)return;
+  const chooser=el('select');
+  chooser.setAttribute('aria-label','Open mailing list');
+  for(const list of state.contact_lists.lists){
+    chooser.add(new Option(list.name+' ('+list.prospect_ids.length+')',list.id));
+  }
+  if(state.contact_lists.lists.some(list=>list.id===activeContactList))chooser.value=activeContactList;
+  const list=state.contact_lists.lists.find(record=>record.id===chooser.value);
+  activeContactList=list.id;
+  chooser.onchange=()=>{activeContactList=chooser.value;drawContactLists();};
+  panel.append(chooser,el('p','Review destination '+state.campaigns.find(c=>c.active)?.name));
+  const form=el('form');
+  const selectEligible=control('Select up to 20 available drafts',()=>{
+    const boxes=[...form.querySelectorAll('input[name="review"]')].filter(input=>!input.disabled);
+    boxes.forEach((input,index)=>input.checked=index<Math.max(0,20-state.setup.selected.length));
+  });
+  form.append(selectEligible);
+  const contacts = new Map(state.prospects.map(row=>[row.id,row]));
+  for(const id of list.prospect_ids){
+    const prospect=contacts.get(id);
+    if(!prospect)continue;
+    const reason=state.list_availability[id];
+    const line=el('div',undefined,'setup-check-row');
+    const input=el('input');
+    input.type='checkbox';input.name='review';input.value=id;input.disabled=Boolean(reason);
+    const label=el('label',undefined,'setup-choice');
+    label.append(input,el('span',prospect.name+' · '+prospect.company+' · '+(reason||'Verified draft')));
+    line.append(label,setupLink('Open lead','lead/'+id),control('Remove from list',()=>
+      action('lists/save',{action:'remove',revision:state.contact_lists.revision,id:list.id,prospect_ids:[id]},
+        'Contact removed from list.')));
+    form.append(line);
+  }
+  form.append(el('button','Add selected to campaign review'));
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const ids=new FormData(form).getAll('review');
+    if(!ids.length){$('#notice').textContent='Select at least one available draft.';return;}
+    if(await action('lists/review',{id:list.id,prospect_ids:ids,list_revision:state.contact_lists.revision,
+      revision:state.setup.revision},'Drafts added for review.'))location.hash='setup/review';
+  };
+  panel.append(form);
+}
