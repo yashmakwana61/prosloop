@@ -145,7 +145,7 @@ The hosted home page is the public ProsLoop landing page. Use /workspace to reac
 ## Production pilot
 
 - Start with live outreach disabled. In a draft lead, open **Preview email** and choose **Send test to my mailbox**. Confirm the displayed address. Tests go to the selected connected Gmail address, use the current step and signature, add a [Test] subject prefix, and stay out of the sequence. Each mailbox has five test attempts per UTC day.
-- When a send is uncertain, open the lead's **Activity** and choose **Check Gmail for original**. The scheduler persists the RFC Message-ID before asking Gmail to send. Finding a matching message records delivery without sending again. Retrying requires a second lookup, at least two minutes after the first miss and at least five minutes after the original attempt. Older held sends without a stored ID require manual review.
+- When a send is uncertain, open the lead's **Activity** and choose **Check Gmail for original**. The scheduler persists the RFC Message-ID before asking Gmail to send. Finding a matching message records delivery without sending again. An absent search result cannot establish rejection. ProsLoop keeps the send on hold for manual investigation. Older held sends without a stored ID require manual review.
 - Use **Pipeline** for the last scheduler check and oldest overdue message, and **Settings → Mailboxes** for the last successful inbox sync. Point an uptime monitor at **/healthz**. It returns HTTP 503 when the hosted scheduler has gone three minutes without a completed check. Hosted worker logs report failures and sustained overdue outreach without contact details.
 - For automatic booking confirmation, use **Settings → Calendly → Set up Calendly**. Create a Calendly webhook subscription for **invitee.created** using the displayed webhook URL and signing key. Keep the key private. The hosted app validates the signature and timestamp, deduplicates deliveries, and stops future outreach for matching booked leads. Calendar cancellations do not restart sequences. The previous local signed booking relay remains separate.
 - Keep one hosted scheduler process per data volume. Configure production Gmail OAuth and verify test-mailbox delivery before enabling live outreach. Use two owned Gmail mailboxes to verify sender assignment, reply suppression, and disconnect/reconnect. Confirm a Calendly booking on the configured account before relying on automatic booking in the pilot.
@@ -196,6 +196,30 @@ After selecting leads, ask ChatGPT to import the selected candidates, use their
 source evidence to write personalized sequences, and save the sequences as drafts.
 Review them in **Pipeline** and use **Verify mailbox** in ProsLoop. Live sending
 still requires mailbox verification and explicit authorization.
+
+### Paced sending
+
+Set an opening and closing hour in Campaign, using the workspace time zone.
+A mailbox waits five minutes between live outreach attempts across campaigns.
+Managed pacing uses a ProsLoop ceiling of 25 attempts per mailbox per UTC day.
+Custom mode uses the saved mailbox cap. Existing approvals still retain their
+approved caps. Provider limits are published estimates and account restrictions
+may be lower. Follow-ups use the same schedule and original mailbox.
+
+After every 100 newly recorded accepted sends, the mailbox health snapshot
+summarizes recorded bounces, uncertain deliveries, and inbox-sync status.
+This readout uses the workspace's existing signals. Inbox placement and spam
+complaint telemetry require separate provider integrations.
+
+### Sending diagnostics
+
+`get_sending_diagnostics` and `get_mailbox_rotation_status` are read-only tools
+under `read_workspace`. Daily campaign and mailbox limits count attempts.
+The campaign accepted count tracks provider acceptance. The subscription email
+counter tracks charged attempts for its active billing period, including self-tests
+and uncertain sends. Provider acceptance does not guarantee inbox placement.
+Earlier usage entries may have no message reference, so the reconciliation
+reports them separately without rewriting usage history.
 
 ### Workspace automation permissions
 

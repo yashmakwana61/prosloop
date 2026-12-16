@@ -154,6 +154,7 @@ with tempfile.TemporaryDirectory() as scratch:
         p.queue(state, lead, message(), True, now)
         p.queue(state, booking_lead, message(), True, now + 300)
         assert lead['approved_sender'] != booking_lead['approved_sender']
+        p.save(state)
         with patch.object(providers, 'send', side_effect=RuntimeError('timeout')), patch.object(providers, 'gmail'):
             p.tick(state, True, now)
         lead = p.load()['prospects'][0]
@@ -177,10 +178,11 @@ with tempfile.TemporaryDirectory() as scratch:
                     pending_send={'id':'<retry@pilot.invalid>', 'at':now-600, 'not_found_at':now-300})
         p.save(retry_state)
         with patch.object(providers, 'find_sent_message', return_value=None), patch.object(providers, 'send') as send:
-            assert call('/api/reconcile', {'id':lead['id'], 'retry':True}, authorized)[0] == 200
-            queued = p.load()['prospects'][0]
-            assert queued['status'] == 'Queued' and queued['approved_sender'] == first['email']
-            assert 'pending_send' not in queued and not send.called
+            assert call('/api/reconcile', {'id':lead['id'], 'retry':True}, authorized)[0] == 400
+            unresolved = p.load()['prospects'][0]
+            assert unresolved['status'] == 'Delivery needs review'
+            assert unresolved['approved_sender'] == first['email']
+            assert unresolved['pending_send']['id'] == '<retry@pilot.invalid>' and not send.called
 
         status, setup = call('/api/calendly', {}, authorized)
         assert status == 200 and setup['url'].endswith(workspace)

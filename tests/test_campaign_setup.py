@@ -103,6 +103,7 @@ with tempfile.TemporaryDirectory() as scratch:
         prospect = state['prospects'][0]
         assert prospect['status'] == 'Queued' and prospect['approved_daily'] == 3
         assert prospect['approved_mailbox_daily'] == 2 and prospect['approved_sender'] == mailbox['email']
+        pipeline.save(state)
         with patch.object(pipeline, 'sync'):
             pipeline.tick(state, True)
             pipeline.tick(state, True)

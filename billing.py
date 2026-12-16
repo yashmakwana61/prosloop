@@ -118,12 +118,34 @@ def allowance(state, kind, requested=1):
     return min(requested,left)
 
 
-def spend(state, kind):
+def charge(state, kind, db, key=None):
+    view = balance(state,db)
+    if kind not in ('verification','ai','emails') or view['remaining'][kind]==0:
+        raise ValueError(f'No {kind} credits left. Open Subscription & Billing.')
+    record(db,kind,view['month'],1,key)
+
+
+def spend(state, kind, key=None):
     with ledger() as db:
-        view = balance(state,db)
-        if kind not in ('verification','ai','emails') or view['remaining'][kind]==0:
-            raise ValueError(f'No {kind} credits left. Open Subscription & Billing.')
-        record(db,kind,view['month'],1)
+        charge(state, kind, db, key)
+
+
+def email_reconciliation(state):
+    events = {event['id']:event for row in state['prospects'] for event in row.get('send_events',[])}
+    with ledger() as db:
+        month = balance(state,db)['month']
+        charges = db.execute("SELECT fingerprint FROM charges WHERE kind='emails' AND bucket=?",
+                             (month,)).fetchall()
+    linked = [key[5:] for (key,) in charges if key and key.startswith('send:')]
+    return {
+        'usage_attempts_this_period':len(charges),
+        'self_test_attempts_this_period':sum(bool(key and key.startswith('test:')) for (key,) in charges),
+        'legacy_usage_attempts_this_period':sum(key is None for (key,) in charges),
+        'accepted_linked_this_period':sum(events.get(key,{}).get('outcome')=='accepted' for key in linked),
+        'unconfirmed_linked_this_period':sum(events.get(key,{}).get('outcome')=='uncertain' for key in linked),
+        'unmatched_linked_charges_this_period':sum(key not in events for key in linked),
+        'provider_accepted_lifetime':sum(row['sent'] for row in state['prospects'] if not row['demo']),
+    }
 
 
 def begin_search(state, count):

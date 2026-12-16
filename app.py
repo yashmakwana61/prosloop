@@ -43,21 +43,22 @@ def public(state, *, include_setup=True):
     date = datetime.now(timezone.utc).date().isoformat()
     usage = p.daily_usage(state, date)
     now = time.time()
-    demo_attempts = sum(a[0] == date and a[1] for a in state['attempts'])
     real_attempts = sum(usage.values())
-    scheduled = {row['id']: p.sending_blocker(state, row, LIVE, usage,
-                 demo_attempts if row['demo'] else real_attempts, view['remaining']['emails'], now)
-                 for row in state['prospects'] if row['status'] in p.READY}
+    queue = {row['id']:p.queue_details(state,row,LIVE,usage,view['remaining']['emails'],now)
+             for row in state['prospects'] if row['status'] in p.READY}
+    scheduled = {key:detail['reason'] for key,detail in queue.items()}
     return {**{key: state[key] for key in ('profile', 'campaign', 'prospects', 'sender', 'notice')},
             'draft_senders': {row['id']:p.draft_sender(state,row) for row in state['prospects'] if row['status']=='Draft'},
             'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
-                           'signature_image':box.get('signature_image',{}), 'kind':box.get('kind','Gmail'), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
+                           'effective_daily':p.mailbox_daily(box), 'limit_mode':box.get('limit_mode','custom'),
+                           'health_check':box.get('health_check'), 'next_attempt_at':p.next_mailbox_attempt(box) if box.get('last_attempt_at') else None,
+                           'signature_image':box.get('signature_image',{}), 'kind':box.get('kind','Gmail'), 'provider':mail_transport.mailbox_provider(box), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
                            'last_sync': box.get('last_sync'), 'sync_issue':box.get('sync_issue') or ('delayed' if box.get('error') else '')}
                           for key, box in boxes.items() if not box.get('removed')],
             **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
             'sending': p.sending_settings(state), 'next_sender': p.selected_mailbox(state),
             'scheduler_at': state.get('scheduler_at'),
-            'daily_send_attempts': real_attempts, 'scheduled_status':scheduled,
+            'daily_send_attempts': real_attempts, 'scheduled_status':scheduled,'queue_details':queue,
             'booking': {key: state.get('calendly', {}).get(key) for key in ('enabled', 'last_received')},
             'board_order': state.get('board_order', []),
             'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': mailbox_verifier.available(),
@@ -90,6 +91,8 @@ def verify_prospect_mailbox(state, prospect_id):
         raise ValueError('Choose a real prospect.')
     cached = (prospect.get('bouncer_check') in ('deliverable','undeliverable','risky','unknown')
               and time.time() - prospect.get('mailbox_checked_at',0) < 900)
+    cached = cached or (bool(prospect.get('mailbox_check'))
+                        and time.time() - prospect.get('mailbox_checked_at',0) < 120)
     if not cached:
         if os.getenv('BOUNCER_API_KEY'):
             billing.allowance(state,'verification')
@@ -99,8 +102,10 @@ def verify_prospect_mailbox(state, prospect_id):
         prospect.update(mailbox_check=result,bouncer_check=bouncer,mailbox_checked_at=int(time.time()))
         if bouncer == 'deliverable':
             prospect['verification'] = 'valid'
-        elif bouncer == 'undeliverable':
+        elif bouncer == 'undeliverable' or result == 'invalid':
             prospect['verification'] = 'invalid'
+        elif bouncer in {'risky','unknown'}:
+            prospect['verification'] = bouncer
     return {key:prospect.get(key) for key in ('id','verification','mailbox_check','bouncer_check')}
 
 
@@ -114,7 +119,7 @@ def change(state, path, data):
     elif path == '/api/profile':
         state['profile'] = campaign_setup.profile_values(data)
     elif path == '/api/campaign':
-        targeting = {key: state['campaign'][key] for key in providers.TARGET_FIELDS if key in state['campaign']}
+        targeting = {key: state['campaign'][key] for key in (*providers.TARGET_FIELDS, *campaign_setup.HOURS) if key in state['campaign']}
         state['campaign'] = campaign_setup.campaign_values({**targeting, **data})
     elif path == '/api/pipeline/bulk':
         ids = data.get('ids')
@@ -153,7 +158,10 @@ def change(state, path, data):
             'signature':data.get('signature',''), 'signature_html':data.get('signature_html',''),
             **({'signature_image':data['signature_image']} if 'signature_image' in data else {})
         })
-        boxes[key].update(name=name, **signature,
+        mode = data.get('limit_mode',boxes[key].get('limit_mode','custom'))
+        if mode not in {'managed','custom'}:
+            raise ValueError('Choose managed pacing or a custom mailbox limit.')
+        boxes[key].update(name=name, **signature,limit_mode=mode,
                           daily=bounded(data, 'daily', 1, 25), paused=data.get('paused') is True)
     elif path == '/api/sending':
         mode, accounts = data.get('mode'), data.get('accounts')

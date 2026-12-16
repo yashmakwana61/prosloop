@@ -1,6 +1,7 @@
 """Workspace actions exposed through individually consented MCP scopes."""
 import app
 import campaign_setup
+import billing
 import integrations
 import onboarding
 import pipeline
@@ -33,6 +34,10 @@ ONBOARDING = {'type': 'object', 'additionalProperties': False, 'minProperties': 
                                       'items': {'type':'integer','minimum':0,'maximum':6}}}}
 TOOLS = [
     ('get_workspace_status', 'Read current campaign, available campaigns, safe mailbox status and setup revision. No credentials are returned.',
+     fields(), 'read_workspace', True),
+    ('get_sending_diagnostics', 'Read active campaign queue, scheduler status, and delivery versus usage counters.',
+     fields(), 'read_workspace', True),
+    ('get_mailbox_rotation_status', 'Read sender selection, current mailbox capacity, and approved queue assignments.',
      fields(), 'read_workspace', True),
     ('get_pipeline_page', 'Read up to 50 pipeline records per page, including status and next scheduled time.',
      fields(page={'type':'integer','minimum':1}), 'read_workspace', True),
@@ -99,9 +104,31 @@ def mailbox(state, identifier):
 
 
 def dispatch(name, state, args):
+    if name in {'get_sending_diagnostics','get_mailbox_rotation_status'}:
+        view = app.public(state,include_setup=False)
+        campaign_id = state.get('campaign_id','main')
+        settings = pipeline.sending_settings(state)
+        rows = [row for row in state['prospects'] if not row['demo']
+                and row.get('campaign_id','main') == campaign_id]
+        queue = [view['queue_details'][row['id']] for row in rows if row['id'] in view['queue_details']]
+        if name == 'get_mailbox_rotation_status':
+            boxes = [{**{key:box[key] for key in ('id','connected','paused','daily','used','last_sync','sync_issue','effective_daily','limit_mode','health_check','next_attempt_at')},
+                      'selected':box['id'] in settings['accounts'],
+                      'eligible':box['id'] in settings['accounts'] and pipeline.available_sender(state,box['id']),
+                      'remaining_today':max(0,box['effective_daily']-box['used']),
+                      'assigned_pending':sum(row['sender']==box['id'] for row in queue)}
+                     for box in view['mailboxes']]
+            return {'campaign_id':campaign_id,'mode':settings['mode'],'mailboxes':boxes}
+        totals = {}
+        for row in rows:
+            totals[row['status']] = totals.get(row['status'],0) + 1
+        return {'campaign_id':campaign_id,'statuses':totals,'campaign_daily':state['campaign']['daily'],
+                'live':app.LIVE,'last_scheduler_check':view['scheduler_at'],'queue':queue,
+                'provider_accepted_campaign':sum(row['sent'] for row in rows),
+                'delivery_and_usage':billing.email_reconciliation(state)}
     if name == 'get_workspace_status':
         view = app.public(state, include_setup=False)
-        safe_fields = ('id','email','name','kind','connected','paused','daily','sync_issue','last_sync')
+        safe_fields = ('id','email','name','kind','connected','paused','daily','sync_issue','last_sync','provider','effective_daily','limit_mode','health_check','next_attempt_at')
         return {'company':state['profile'], 'campaign':state['campaign'], 'campaigns':view['campaigns'],
                 'revision':campaign_setup.revision(state), 'live':app.LIVE,
                 'mailboxes':[{key:box[key] for key in safe_fields} for box in view['mailboxes']],
