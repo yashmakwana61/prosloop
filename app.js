@@ -35,7 +35,7 @@ function screen() {
   const previous = selectedId;
   selectedId = lead?.[1] || null;
   const setup = /^setup(?:\/(company|campaign|prospects|review))?$/.test(destination);
-  const name = setup ? 'setup' : destination === 'company/mailboxes' ? 'company' : lead ? 'lead' : ['company','campaign','pipeline','onboard','billing'].includes(destination)
+  const name = setup ? 'setup' : destination === 'company/mailboxes' ? 'company' : lead ? 'lead' : ['company','campaign','pipeline','onboard','billing','reports'].includes(destination)
     ? destination : state && !state.profile.company ? 'company' : 'pipeline';
   document.querySelectorAll('.workspace-main > section').forEach(s => s.hidden = s.id !== name);
   document.querySelectorAll('nav a').forEach(a => {
@@ -44,6 +44,7 @@ function screen() {
   });
   if (state && name==='onboard') drawWelcome();
   if (state && name==='billing') drawBilling();
+  if (state && name==='reports') drawReports();
   if (state && setup) renderSetup();
   if (state && destination === 'company/mailboxes') $('#mailbox-panel').focus();
   if (state && selectedId && selectedId !== previous) {

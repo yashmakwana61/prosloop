@@ -45,11 +45,24 @@ def available():
     return enabled() or bool(os.getenv('BOUNCER_API_KEY'))
 
 
-def verify_with_fallback(email):
+def validate_bouncer_key(key):
+    if not isinstance(key,str) or not 8 <= len(key.strip()) <= 256 or any(c.isspace() for c in key.strip()):
+        raise ValueError('Enter a Bouncer API key.')
+    key = key.strip()
+    try:
+        _, result = providers.request('https://api.usebouncer.com/v1.1/credits',headers={'x-api-key':key},timeout=10)
+    except (RuntimeError,OSError,ValueError):
+        raise ValueError('Bouncer could not validate this key. Check the key and try again.') from None
+    if not isinstance(result,dict) or type(result.get('credits')) is not int:
+        raise ValueError('Bouncer did not return a credit balance.')
+    return key
+
+
+def verify_with_fallback(email, *, key=None):
     if address_parts(email) is None:
         return 'invalid', ''
     result = verify(email) if enabled() else 'unknown'
-    key = os.getenv('BOUNCER_API_KEY')
+    key = os.getenv('BOUNCER_API_KEY') if key is None else key
     if not key or result not in {'unknown', 'catch_all'}:
         return result, ''
     query = urlencode({'email': email, 'timeout': 10})

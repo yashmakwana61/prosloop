@@ -20,6 +20,7 @@ import app
 import connector
 import pipeline
 import providers
+import reports
 
 ROOT = Path(os.getenv('LOOP_DATA', '/data'))
 SCOPES = ['openid', 'email', *providers.SCOPES]
@@ -427,6 +428,8 @@ def run_workspace(path):
     try:
         state = pipeline.load()
         pipeline.tick(state, app.LIVE)
+        if reports.capture(state,time.time()):
+            pipeline.save(state)
         if app.LIVE:
             overdue = [p['due'] for p in state['prospects'] if not p['demo'] and p['status'] in pipeline.READY and p.get('due')]
             now = time.time()
