@@ -35,7 +35,7 @@ function screen() {
   const previous = selectedId;
   selectedId = lead?.[1] || null;
   const setup = /^setup(?:\/(company|campaign|prospects|review))?$/.test(destination);
-  const name = setup ? 'setup' : destination === 'company/mailboxes' ? 'company' : lead ? 'lead' : ['company','campaign','pipeline','onboard','billing','reports','campaigns','lists'].includes(destination)
+  const name = setup ? 'setup' : destination === 'company/mailboxes' ? 'company' : lead ? 'lead' : ['company','campaign','pipeline','onboard','billing','reports','campaigns','lists','data','admin'].includes(destination)
     ? destination : state && !state.profile.company ? 'company' : 'pipeline';
   document.querySelectorAll('.workspace-main > section').forEach(s => s.hidden = s.id !== name);
   document.querySelectorAll('nav a').forEach(a => {
@@ -47,6 +47,8 @@ function screen() {
   if (state && name==='reports') drawReports();
   if (state && name==='campaigns') drawCampaigns();
   if (state && name==='lists') drawContactLists();
+  if (state && name==='data') drawDataControls();
+  if (state && name==='admin') drawAdmin();
   if (state && setup) renderSetup();
   if (state && destination === 'company/mailboxes') $('#mailbox-panel').focus();
   if (state && selectedId && selectedId !== previous) {
@@ -384,6 +386,7 @@ function renderMailboxCards(boxes) {
 
 function render(keepLead = false) {
   renderAccount();
+  $('#admin-link').hidden=!state.admin;
   if (!$('#campaigns').hidden) drawCampaigns();
   if (!$('#lists').hidden) drawContactLists();
   if (!$('#billing').hidden) drawBilling();
@@ -553,12 +556,20 @@ function renderBulk() {
   for (const record of state.contact_lists.lists) list.add(new Option(record.name,record.id));
   if ([...list.options].some(option=>option.value===current)) list.value=current;
   $('#bulk-list-add').disabled=!bulkIds.size||!list.value;
+  $('#bulk-delete-contacts').disabled=!bulkIds.size;
 }
 
 $('#pipeline-campaign').onchange=()=>{
   bulkIds.clear();
   pipelinePage=1;
   renderPipeline(state.prospects,true);
+};
+$('#bulk-delete-contacts').onclick=async()=>{
+  if(!bulkIds.size||!window.confirm('Permanently delete '+bulkIds.size+' selected leads and cancel their scheduled outreach?'))return;
+  if(await action('data/delete-contacts',{prospect_ids:[...bulkIds],confirm:'DELETE CONTACTS'},'Leads deleted.')){
+    bulkIds.clear();
+    renderPipeline(state.prospects,true);
+  }
 };
 $('#bulk-list').onchange=renderBulk;
 $('#bulk-list-add').onclick=async()=>{

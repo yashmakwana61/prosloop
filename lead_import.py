@@ -92,7 +92,7 @@ def process(state, table, data, key, commit=False):
         email = pipeline.email_key(row['email'])
         if len(email) > 254 or not re.fullmatch(r"[a-z0-9!#$%&'*+/=?^_{}|~-]+(?:\.[a-z0-9!#$%&'*+/=?^_{}|~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", email):
             errors.append(f'Row {number} needs a valid work email address.')
-        elif email in seen:
+        elif email in seen or pipeline.suppressed(state,email):
             skipped.append(number)
         elif not row['name'] or not row['company']:
             errors.append(f'Row {number} needs a name and company.')

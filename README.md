@@ -260,3 +260,9 @@ Pull requests to main build and test the Linux amd64 container without deploymen
 3. Set environment variable VPS_APP_DIR to the absolute writable Compose project directory, VPS_SERVICE to the service name (default prosloop) and VPS_PORT to the SSH port (default 22). Use the same Compose project name and files as the running service. Keep application secrets on the server.
 4. Run **ProsLoop container** on main. Verify Actions logs and public /healthz. The script recreates only the selected service and checks its internal /healthz. Startup failure triggers an attempt to restore the previous image, also tagged prosloop:previous. This does not restore data. Keep independent backups and monitor disk usage for old release tags.
 
+
+## Workspace data and admin oversight
+
+Hosted workspace owners can download JSON or request full workspace deletion in **Settings → Data controls**. The export includes prospect and campaign data, lists, and mailbox settings. It excludes credential stores, authentication grants, and internal billing records. Pipeline lead deletion removes the contacts and scheduled work, and retains recipient fingerprints for previously contacted, suppressed, or uncertain addresses. List deletion removes only the list. Workspace deletion removes the saved workspace and its password login and MCP grants. A workspace tombstone prevents existing sessions and the same sign-in identity from recreating the workspace. Resolve an active subscription or checkout first. Backups and prior recipient deliveries have their own retention.
+
+Set `LOOP_ADMIN_WORKSPACES` to a comma-separated set of explicitly approved workspace IDs to expose **Admin**. The read-only dashboard aggregates represented users, retained workspaces, campaign activity, and usage. It does not list individual users, contacts, messages, or secrets. Historical OAuth identities with no retained workspace cannot be counted.

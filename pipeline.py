@@ -1,5 +1,7 @@
 """Single-operator sales pipeline and durable scheduler."""
 import json
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -12,6 +14,7 @@ from datetime import datetime, timezone
 from email.utils import make_msgid
 from html import escape
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import providers
@@ -46,7 +49,26 @@ def classify(text, bounce=False):
     return 'Reply to review'
 
 
+def deleted(path=None):
+    path = Path(path or database_path())
+    if not path.is_file():
+        return False
+    with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_deleted'").fetchone())
+
+
+def erase_workspace():
+    with closing(sqlite3.connect(database_path(),timeout=10)) as db, db:
+        db.execute('PRAGMA secure_delete=ON')
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('CREATE TABLE IF NOT EXISTS workspace_deleted (id INTEGER PRIMARY KEY)')
+        for table in ('workspace','charges','meter'):
+            db.execute('DROP TABLE IF EXISTS ' + table)
+
+
 def load():
+    if deleted():
+        raise ValueError('This ProsLoop workspace was deleted.')
     with closing(sqlite3.connect(database_path())) as db:
         db.execute('CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY, data TEXT NOT NULL)')
         row = db.execute('SELECT data FROM workspace WHERE id=1').fetchone()
@@ -70,9 +92,14 @@ def save(state, *, transaction=None):
     sql = 'INSERT OR REPLACE INTO workspace VALUES (1, ?)'
     params = (json.dumps(state),)
     if transaction is not None:
+        if transaction.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_deleted'").fetchone():
+            raise ValueError('This ProsLoop workspace was deleted.')
         transaction.execute(sql,params)
         return
     with closing(sqlite3.connect(database_path())) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_deleted'").fetchone():
+            raise ValueError('This ProsLoop workspace was deleted.')
         db.execute(sql,params)
 
 
@@ -183,11 +210,28 @@ def email_key(value):
     return value.strip().casefold()
 
 
+def suppression_fingerprint(key, address):
+    return hmac.new(key.encode(),email_key(address).encode(),hashlib.sha256).hexdigest()
+
+
+def suppressed(state,address):
+    key = state.get('suppression_key')
+    return bool(key and suppression_fingerprint(key,address) in state.get('suppressed_addresses',[]))
+
+
+def keep_suppression(state,address):
+    key = state.setdefault('suppression_key',secrets.token_hex(32))
+    fingerprint = suppression_fingerprint(key,address)
+    saved = state.setdefault('suppressed_addresses',[])
+    if fingerprint not in saved:
+        saved.append(fingerprint)
+
+
 def add(state, prospects):
     existing = {email_key(p['email']) for p in state['prospects']}
     for p in prospects:
         p['email'] = email_key(p['email'])
-        if not p['email'] or p['email'] in existing:
+        if not p['email'] or p['email'] in existing or suppressed(state,p['email']):
             continue
         existing.add(p['email'])
         p.update(campaign_id=state.get('campaign_id','main'),id=secrets.token_hex(8), status='Draft', due=None, sent=0, seen=[], reply='',
@@ -393,6 +437,8 @@ def signature_preferences(flags, count):
 def queue(state, p, data, live, now, *, sender_override=None):
     if p['status'] != 'Draft':
         raise ValueError('Only a draft can be authorized.')
+    if not p['demo'] and suppressed(state,p['email']):
+        raise ValueError('This address is suppressed.')
     if not p['demo'] and p.get('verification') != 'valid':
         raise ValueError('Verify mailbox deliverability before authorizing a real sequence.')
     sender_key = draft_sender(state, p) if sender_override is None else sender_override

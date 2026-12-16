@@ -39,6 +39,8 @@ def period(start, now):
 def ledger():
     with closing(sqlite3.connect(pipeline.database_path(),timeout=10)) as db, db:
         db.execute('BEGIN IMMEDIATE')
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_deleted'").fetchone():
+            raise ValueError('This ProsLoop workspace was deleted.')
         db.execute('CREATE TABLE IF NOT EXISTS meter (id INTEGER PRIMARY KEY CHECK(id=1), anchor INTEGER NOT NULL)')
         db.execute('INSERT OR IGNORE INTO meter VALUES (1,?)',(int(time.time()),))
         db.execute('CREATE TABLE IF NOT EXISTS charges (id INTEGER PRIMARY KEY, at INTEGER, kind TEXT, bucket TEXT, units INTEGER, fingerprint TEXT UNIQUE)')

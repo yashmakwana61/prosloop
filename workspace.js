@@ -535,7 +535,13 @@ function drawContactLists(){
   const list=state.contact_lists.lists.find(record=>record.id===chooser.value);
   activeContactList=list.id;
   chooser.onchange=()=>{activeContactList=chooser.value;drawContactLists();};
-  panel.append(chooser,el('p','Review destination '+state.campaigns.find(c=>c.active)?.name));
+  panel.append(chooser,control('Delete list',async()=>{
+    if(!window.confirm('Permanently delete '+list.name+'? Its contacts and any approved outreach will stay in ProsLoop.'))return;
+    if(await action('lists/delete',{id:list.id,revision:state.contact_lists.revision,confirm:'DELETE LIST'},'List deleted.')){
+      activeContactList='';
+      drawContactLists();
+    }
+  }),el('p','Review destination '+state.campaigns.find(c=>c.active)?.name));
   const form=el('form');
   const selectEligible=control('Select up to 20 available drafts',()=>{
     const boxes=[...form.querySelectorAll('input[name="review"]')].filter(input=>!input.disabled);
@@ -566,4 +572,67 @@ function drawContactLists(){
       revision:state.setup.revision},'Drafts added for review.'))location.hash='setup/review';
   };
   panel.append(form);
+}
+
+function drawDataControls(){
+  const root=$('#data');
+  const panel=el('div',undefined,'panel');
+  panel.append(el('h1','Data controls'));
+  if(!state.hosted){
+    panel.append(el('p','Workspace export and deletion are available in the hosted app.'));
+    root.replaceChildren(panel);
+    return;
+  }
+  const download=el('a','Export workspace JSON','button');
+  download.href='/api/data/export';
+  const form=el('form');
+  const confirm=inputRow('Type DELETE WORKSPACE to confirm','delete_confirmation');
+  const feedback=el('p',undefined,'hint');
+  feedback.setAttribute('role','status');
+  const submit=el('button','Permanently delete workspace','secondary');
+  submit.disabled=true;
+  confirm.lastChild.oninput=()=>{submit.disabled=confirm.lastChild.value!=='DELETE WORKSPACE';};
+  form.append(el('h2','Delete workspace'),
+    el('p','This permanently removes workspace records, disconnects ProsLoop access, and cancels pending outreach. Messages already delivered to recipients remain in their mailboxes. Existing backups follow the backup retention policy.'),
+    confirm,submit,feedback);
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    submit.disabled=true;
+    try {
+      const response=await fetch('/api/data/delete-workspace',{
+        method:'POST',headers:{'Content-Type':'application/json','X-Sales-Token':state.csrf},
+        body:JSON.stringify({confirm:confirm.lastChild.value})
+      });
+      if(response.redirected&&new URL(response.url).origin===location.origin){
+        location.assign(response.url);
+        return;
+      }
+      const result=await response.json();
+      throw new Error(result.error||'Workspace deletion could not be confirmed.');
+    }catch(error){feedback.textContent=error.message;submit.disabled=false;}
+  };
+  panel.append(el('p','Download your company profile, campaigns, mailing lists, prospect records and mailbox settings.'),download,form);
+  root.replaceChildren(panel);
+}
+
+async function drawAdmin(){
+  const root=$('#admin');
+  const panel=el('div',undefined,'panel');
+  panel.append(el('h1','Admin overview'));
+  root.replaceChildren(panel);
+  if(!state.admin){panel.append(el('p','Administrator access required.'));return;}
+  try{
+    const response=await fetch('/api/admin/overview');
+    const result=await response.json();
+    if(!response.ok)throw new Error(result.error||'Admin overview unavailable.');
+    const metrics=[['Users represented',result.users],['Workspaces with saved data',result.workspaces],
+      ['Campaigns',result.campaigns],['Campaigns with scheduled work',result.active_campaigns],
+      ['Prospect records',result.contacts],['Provider-accepted emails',result.provider_accepted],
+      ['Queued prospects',result.queued],['Email attempts charged',result.usage.emails||0],
+      ['Research credits used',result.usage.research||0],['Verification credits used',result.usage.verification||0],
+      ['AI drafts charged',result.usage.ai||0]];
+    const list=el('dl');
+    for(const [label,value] of metrics)list.append(el('dt',label),el('dd',String(value)));
+    panel.append(el('p','Counts cover currently retained workspace records and recorded usage.'),list);
+  }catch(error){panel.append(el('p',error.message));}
 }

@@ -221,7 +221,7 @@ def import_prospects(state, prospects):
             url = urlsplit(row[key])
             if url.scheme not in {'http', 'https'} or not url.hostname or url.username is not None:
                 raise ValueError('Use public HTTP or HTTPS source pages without embedded credentials.')
-        if email in existing:
+        if email in existing or pipeline.suppressed(state,email):
             duplicates.append(email)
             continue
         existing.add(email)
@@ -332,7 +332,7 @@ class Connector:
 
     def workspace(self):
         key = self.handler.cookie_value('__Host-loop-session')
-        return key if re.fullmatch('[0-9a-f]{64}', key) else ''
+        return key if re.fullmatch('[0-9a-f]{64}', key) and not pipeline.deleted(self.root / (key+'.sqlite3')) else ''
 
     def get(self, path, query):
         if path in {RESOURCE_META, '/.well-known/oauth-protected-resource'}:
@@ -517,7 +517,7 @@ class Connector:
             with db(self.root) as conn:
                 row = conn.execute('SELECT workspace, proof FROM grants WHERE token=? AND kind=? AND expires>?',
                                    (digest(token),'access',int(time.time()))).fetchone()
-        if not row:
+        if not row or pipeline.deleted(self.root / (row[0]+'.sqlite3')):
             signal = f'Bearer resource_metadata="{app.ORIGIN + RESOURCE_META}", error="invalid_token", scope="{required}"'
             return {'isError':True,'content':[{'type':'text','text':'Connect your ProsLoop account to continue.'}],
                     '_meta':{'mcp/www_authenticate':[signal]}}

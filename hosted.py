@@ -21,6 +21,7 @@ import connector
 import pipeline
 import providers
 import reports
+import workspace_data
 
 ROOT = Path(os.getenv('LOOP_DATA', '/data'))
 SCOPES = ['openid', 'email', *providers.SCOPES]
@@ -225,7 +226,15 @@ class Hosted(app.Handler):
             if not nonce or not hmac.compare_digest(state, fields.get('state', '')):
                 raise ValueError('The Apple sign-in request expired.')
             subject = accounts.apple_identity(fields['code'], nonce, APPLE_REDIRECT)
-            self.redirect('/workspace#company', '__Host-loop-session', accounts.workspace('apple', subject), 86400 * 7)
+            identity = accounts.workspace('apple', subject)
+            path = ROOT / (identity + '.sqlite3')
+            with app.workspace_lock(path):
+                context = pipeline.DATABASE.set(path)
+                try:
+                    pipeline.save(pipeline.load())
+                finally:
+                    pipeline.DATABASE.reset(context)
+            self.redirect('/workspace#company', '__Host-loop-session', identity, 86400 * 7)
         except (ImportError, KeyError, OSError, RuntimeError, ValueError):
             self.respond(400, login_page('Apple sign-in could not be completed. Try again.'), 'text/html; charset=utf-8')
 
@@ -241,6 +250,9 @@ class Hosted(app.Handler):
                 ATTEMPTS.append(now)
             data = self.form()
             email, password = data.get('email', ''), data.get('password', '')
+            identifier = accounts.workspace('email',accounts.email_address(email))
+            if pipeline.deleted(ROOT / (identifier + '.sqlite3')):
+                raise ValueError('This ProsLoop workspace was deleted.')
             if self.path == '/signup':
                 accounts.signup(ROOT, email, password, app.ORIGIN)
                 return self.respond(200, login_page('Check your inbox for a verification link. You can also sign in if your account is already verified.'), 'text/html; charset=utf-8')
@@ -259,7 +271,10 @@ class Hosted(app.Handler):
         workspace = self.cookie_value('__Host-loop-session')
         if not re.fullmatch('[0-9a-f]{64}', workspace):
             return self.respond(401, {'error': 'Sign in with Gmail to open your workspace.'})
-        context = pipeline.DATABASE.set(ROOT / (workspace + '.sqlite3'))
+        path = ROOT / (workspace + '.sqlite3')
+        if pipeline.deleted(path):
+            return self.respond(410, {'error':'This ProsLoop workspace was deleted.'})
+        context = pipeline.DATABASE.set(path)
         try:
             return handler()
         finally:
@@ -337,6 +352,17 @@ class Hosted(app.Handler):
         if url.path == '/healthz':
             ready = time.monotonic() - WORKER_HEARTBEAT < 180
             return self.respond(200 if ready else 503, {'ok': ready})
+        if url.path == '/api/data/export':
+            def download():
+                with app.workspace_lock():
+                    result = workspace_data.export(pipeline.load())
+                return self.respond(200,result,extra={'Content-Disposition':'attachment; filename="prosloop-workspace.json"'})
+            return self.private(download)
+        if url.path == '/api/admin/overview':
+            identity = self.cookie_value('__Host-loop-session')
+            if not workspace_data.is_admin(identity) or pipeline.deleted(ROOT / (identity + '.sqlite3')):
+                return self.respond(403,{'error':'Administrator access required.'})
+            return self.respond(200,workspace_data.aggregate(ROOT))
         if url.path == '/api/calendly':
             return self.private(self.calendly_settings)
         params = parse_qs(url.query)
@@ -381,9 +407,39 @@ class Hosted(app.Handler):
             return super().do_GET()
         return self.private(super().do_GET)
 
+    def delete_workspace(self):
+        if self.headers.get('Origin') != app.ORIGIN or not hmac.compare_digest(
+                self.headers.get('X-Sales-Token',''),app.CSRF):
+            return self.respond(403,{'error':'Open ProsLoop directly before deleting a workspace.'})
+        try:
+            size = int(self.headers.get('Content-Length','0'))
+            if not 0 < size <= 200:
+                raise ValueError('Confirm workspace deletion first.')
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data,dict) or data.get('confirm') != 'DELETE WORKSPACE':
+                raise ValueError('Confirm workspace deletion first.')
+            with app.workspace_lock():
+                state = pipeline.load()
+                subscription = state.get('subscription',{})
+                checkout_pending = any(not item.get('paid') and not item.get('closed') and
+                                       item.get('created',0)+86400 > time.time()
+                                       for item in state.get('checkout_orders',{}).values())
+                if subscription.get('status') in {'active','pending','cancelling','halted'} or checkout_pending:
+                    raise ValueError('Resolve the active subscription or pending checkout in Billing before deletion.')
+                identity = Path(pipeline.database_path()).stem
+                with connector.db(ROOT) as db:
+                    db.execute('DELETE FROM grants WHERE workspace=?',(identity,))
+                workspace_data.revoke_identity(ROOT,identity)
+                pipeline.erase_workspace()
+            return self.redirect('/', '__Host-loop-session', '', 0)
+        except (ValueError,TypeError) as error:
+            return self.respond(400,{'error':str(error)})
+
     def do_POST(self):
         if not self.valid_host():
             return self.respond(403, {'error': 'Use the Loop domain.'})
+        if self.path == '/api/data/delete-workspace':
+            return self.private(self.delete_workspace)
         if self.path == '/webhooks/razorpay':
             try:
                 size = int(self.headers.get('Content-Length','0'))
@@ -426,6 +482,8 @@ def run_workspace(path):
         return False
     context = pipeline.DATABASE.set(path)
     try:
+        if pipeline.deleted(path):
+            return True
         state = pipeline.load()
         pipeline.tick(state, app.LIVE)
         if reports.capture(state,time.time()):

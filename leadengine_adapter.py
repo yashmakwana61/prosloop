@@ -208,7 +208,7 @@ def save_preview(state, revision, rows, requested, *, researched=False):
     candidates = []
     duplicates_skipped = 0
     for row in rows:
-        if pipeline.email_key(row['email']) not in remaining:
+        if pipeline.email_key(row['email']) not in remaining and not pipeline.suppressed(state,row['email']):
             candidates.append(dict(row, candidate_id=secrets.token_hex(8)))
             remaining.add(pipeline.email_key(row['email']))
         else:
