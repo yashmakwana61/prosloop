@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 import billing
 import mail_transport
 import onboarding
+import reports
 import payments
 import campaign_setup
 import integrations
@@ -61,7 +62,9 @@ def public(state, *, include_setup=True):
             'daily_send_attempts': real_attempts, 'scheduled_status':scheduled,'queue_details':queue,
             'booking': {key: state.get('calendly', {}).get(key) for key in ('enabled', 'last_received')},
             'board_order': state.get('board_order', []),
-            'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': mailbox_verifier.available(),
+            'live': LIVE, 'google': google_ready(), 'google_redirect': REDIRECT, 'hosted': ORIGIN.startswith('https://'), 'csrf': CSRF, 'verify': mailbox_verifier.available() or bool(state.get('bouncer_connection')),
+            'bouncer':{'connected':bool(state.get('bouncer_connection')),'included':bool(os.getenv('BOUNCER_API_KEY'))},
+            'reports':reports.public(state),
             'research': True, 'sandbox': os.getenv('LOOP_DRAFT_SANDBOX') == '1',
             'campaigns':onboarding.campaigns(state), 'microsoft':mail_transport.microsoft_ready(),
             'billing': {**view, **payments.options(state)}, 'onboarding':state.get('onboarding',{}),
@@ -84,7 +87,8 @@ def bounded(data, key, low, high):
 
 
 def verify_prospect_mailbox(state, prospect_id):
-    if not mailbox_verifier.available():
+    connection = state.get('bouncer_connection')
+    if not mailbox_verifier.available() and not connection:
         raise ValueError('Mailbox verification is unavailable. Configure Bouncer or the in-house checker.')
     prospect = integrations.get_draft(state,prospect_id)
     if prospect['demo']:
@@ -94,10 +98,14 @@ def verify_prospect_mailbox(state, prospect_id):
     cached = cached or (bool(prospect.get('mailbox_check'))
                         and time.time() - prospect.get('mailbox_checked_at',0) < 120)
     if not cached:
-        if os.getenv('BOUNCER_API_KEY'):
-            billing.allowance(state,'verification')
-        result,bouncer = mailbox_verifier.verify_with_fallback(prospect['email'])
-        if bouncer and bouncer != 'unavailable':
+        if connection:
+            key = mail_transport.decrypt(connection)['api_key']
+            result,bouncer = mailbox_verifier.verify_with_fallback(prospect['email'],key=key)
+        else:
+            if os.getenv('BOUNCER_API_KEY'):
+                billing.allowance(state,'verification')
+            result,bouncer = mailbox_verifier.verify_with_fallback(prospect['email'])
+        if not connection and bouncer and bouncer != 'unavailable':
             billing.spend(state,'verification')
         prospect.update(mailbox_check=result,bouncer_check=bouncer,mailbox_checked_at=int(time.time()))
         if bouncer == 'deliverable':
@@ -390,6 +398,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self.respond(200,public(state))
                 if path == '/api/onboarding':
                     onboarding.save(state,data)
+                    p.save(state)
+                    return self.respond(200,public(state))
+                if path in {'/api/bouncer/save','/api/bouncer/remove','/api/reports/settings'}:
+                    if path == '/api/bouncer/save':
+                        key = mailbox_verifier.validate_bouncer_key(data.get('key'))
+                        state['bouncer_connection'] = mail_transport.encrypt({'api_key':key})
+                    elif path == '/api/bouncer/remove':
+                        state.pop('bouncer_connection',None)
+                    else:
+                        if type(data.get('enabled')) is not bool or type(data.get('hour')) is not int:
+                            raise ValueError('Choose whether to enable reports and enter an hour from 0 to 23.')
+                        state['report_settings'] = {'enabled':data['enabled'],'hour':bounded(data,'hour',0,23)}
                     p.save(state)
                     return self.respond(200,public(state))
                 if path == '/api/website':

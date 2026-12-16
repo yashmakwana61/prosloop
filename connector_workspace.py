@@ -5,6 +5,7 @@ import billing
 import integrations
 import onboarding
 import pipeline
+import reports
 
 
 SCOPES = {
@@ -34,6 +35,8 @@ ONBOARDING = {'type': 'object', 'additionalProperties': False, 'minProperties': 
                                       'items': {'type':'integer','minimum':0,'maximum':6}}}}
 TOOLS = [
     ('get_workspace_status', 'Read current campaign, available campaigns, safe mailbox status and setup revision. No credentials are returned.',
+     fields(), 'read_workspace', True),
+    ('get_daily_campaign_report', 'Read the latest scheduled campaign digest without sending messages.',
      fields(), 'read_workspace', True),
     ('get_sending_diagnostics', 'Read active campaign queue, scheduler status, and delivery versus usage counters.',
      fields(), 'read_workspace', True),
@@ -104,6 +107,8 @@ def mailbox(state, identifier):
 
 
 def dispatch(name, state, args):
+    if name == 'get_daily_campaign_report':
+        return reports.public(state)
     if name in {'get_sending_diagnostics','get_mailbox_rotation_status'}:
         view = app.public(state,include_setup=False)
         campaign_id = state.get('campaign_id','main')
@@ -131,6 +136,7 @@ def dispatch(name, state, args):
         safe_fields = ('id','email','name','kind','connected','paused','daily','sync_issue','last_sync','provider','effective_daily','limit_mode','health_check','next_attempt_at')
         return {'company':state['profile'], 'campaign':state['campaign'], 'campaigns':view['campaigns'],
                 'revision':campaign_setup.revision(state), 'live':app.LIVE,
+                'bouncer':view['bouncer'],
                 'mailboxes':[{key:box[key] for key in safe_fields} for box in view['mailboxes']],
                 'links':{name:app.ORIGIN + '/workspace#' + route for name, route in
                          [('mailboxes','company/mailboxes'),('pipeline','pipeline'),('billing','billing')]}}

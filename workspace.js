@@ -217,7 +217,95 @@ function mailDialog(ms,address=''){
   });
 }
 
-const welcomeSteps=['Company','Audience','Mailbox','Preferences','Review'];
+function assistantPrompt(prompt, label) {
+  const group=el('div',undefined,'panel');
+  group.append(el('h3',label));
+  const input=el('textarea');
+  input.value=prompt;
+  input.readOnly=true;
+  input.setAttribute('aria-label',label);
+  const status=el('p',undefined,'hint');
+  status.setAttribute('role','status');
+  group.append(input,control('Copy prompt',async()=>{
+    try { await navigator.clipboard.writeText(prompt); status.textContent='Copied.'; }
+    catch { input.select(); status.textContent='Use your browser’s copy command.'; }
+  }));
+  for(const [name,url] of [['ChatGPT','https://chatgpt.com/'],['Claude','https://claude.ai/new']]){
+    const link=el('a','Open '+name,'button secondary');
+    link.href=url;link.target='_blank';link.rel='noopener noreferrer';
+    group.append(link);
+  }
+  group.append(status);
+  return group;
+}
+
+function connectionBouncer(){
+  const block=el('div',undefined,'panel');
+  block.append(el('h3','Bouncer verification'));
+  const field=inputRow('Bouncer API key','bouncer_key','','password');
+  const input=field.lastChild;
+  input.autocomplete='off';
+  const feedback=el('p',state.bouncer.connected?'Connected using your Bouncer account':
+    state.bouncer.included?'ProsLoop verification available. Connect your own account if you prefer.':'Optional. Connect to verify recipient mailboxes.','hint');
+  feedback.setAttribute('role','status');
+  input.addEventListener('input',event=>event.stopPropagation());
+  async function update(route,payload,button){
+    button.disabled=true;
+    try {
+      const next=await workspaceRequest('bouncer/'+route,payload);
+      state.bouncer=next.bouncer;
+      state.verify=next.verify;
+      input.value='';
+      block.replaceWith(connectionBouncer());
+    } catch(error){feedback.textContent=error.message;}
+    finally{button.disabled=false;}
+  }
+  const connect=control('Test & connect',()=>update('save',{key:input.value},connect));
+  block.append(feedback,field,connect);
+  if(state.bouncer.connected){
+    const remove=control('Disconnect Bouncer',()=>update('remove',{},remove));
+    block.append(remove);
+  }
+  return block;
+}
+
+function drawReports(){
+  const root=$('#reports');
+  const section=el('div',undefined,'panel');
+  section.append(el('h1','Daily campaign reports'));
+  const enable=el('input');
+  enable.type='checkbox';enable.checked=state.reports.settings.enabled;
+  const toggle=el('label',' Generate a daily report');
+  toggle.prepend(enable);
+  const hourRow=inputRow('Report hour (0–23)','report_hour',state.reports.settings.hour,'number');
+  const hour=hourRow.lastChild;hour.min=0;hour.max=23;
+  const feedback=el('p','Time zone '+(state.onboarding.timezone||'UTC'),'hint');
+  const save=control('Save report schedule',async()=>{
+    if(hour.value===''||!hour.checkValidity()){hour.reportValidity();return;}
+    try {
+      const next=await workspaceRequest('reports/settings',{enabled:enable.checked,hour:Number(hour.value)});
+      state.reports=next.reports;
+      feedback.textContent='Report schedule saved.';
+    } catch(error){feedback.textContent=error.message;}
+  },true);
+  section.append(toggle,hourRow,save,feedback);
+  const report=state.reports.latest;
+  if(report){
+    section.append(el('h2','Activity for '+report.date+' ('+report.timezone+')'));
+    for(const campaign of Object.values(report.campaigns)){
+      const card=el('div',undefined,'panel');
+      card.append(el('h3',campaign.name),el('p',campaign.accepted+' provider-accepted · '+campaign.pending+
+        ' pending at capture · '+campaign.mailbox_issues+' senders need attention'));
+      if(campaign.next_due_at)card.append(el('p','Earliest scheduled time '+displayTime(campaign.next_due_at)));
+      card.append(el('p',Object.entries(campaign.statuses).map(([status,count])=>count+' '+status).join(' · '),'hint'));
+      section.append(card);
+    }
+  }else section.append(el('p','The first report appears after the next scheduled run.'));
+  section.append(assistantPrompt('Use the connected ProsLoop plugin in read-only mode. Call get_daily_campaign_report and summarize accepted sends, pending work, mailbox issues and campaign status counts. Report the date and time zone. If no report is available, state that clearly. Where scheduled tasks support this connector, run this daily at the hour I choose. Never change records or authorize sending.','Read with an assistant'));
+  root.replaceChildren(section);
+}
+
+const welcomeSteps=['Company','Audience','Connections','Preferences','Review'];
 let welcomeVersion=0;
 function drawWelcome(){
   const root=$('#onboard'),saved=state.onboarding,profile=state.profile,campaign=state.campaign;
@@ -246,7 +334,13 @@ function drawWelcome(){
       form.append(row);
     }
   };
+  const tips=['Start with your website and what you sell.','Describe ideal prospects and include the roles you want to reach.',
+    'Connect a sending mailbox and optionally your own Bouncer account.','Choose the days and time zone for outreach.',
+    'Review the details and finish setup. Sending requires separate campaign approval.'];
+  const tip=el('details',undefined,'hint');
+  tip.append(el('summary','Setup tip'),el('p',tips[step]));form.append(tip);
   if(step===0){
+    form.append(assistantPrompt('Use the connected ProsLoop plugin for my workspace. Read the current campaign setup and ask me for missing company and audience details. Show proposed changes and save only after I confirm them. Guide me through mailbox and Bouncer connections in ProsLoop. Do not request credentials in chat or authorize sending.','Set up with ChatGPT or Claude'));
     form.append(el('p','Company details apply across your workspace.','hint'));
     fields([['website','Company website','url']],'profile',profile);
     const hints=el('div',undefined,'suggestions');
@@ -279,7 +373,7 @@ function drawWelcome(){
     for(const b of state.mailboxes)form.append(el('strong',b.email+' · '+(b.connected?'Connected':'Needs attention')));
     const actions=el('div',undefined,'actions');actions.append(...providerActions());form.append(actions);
     if(!state.microsoft)form.append(el('p','Microsoft OAuth is not configured on this server.','hint'));
-    form.append(setupLink('Manage accounts and signatures','company/mailboxes'));
+    form.append(setupLink('Manage accounts and signatures','company/mailboxes'),connectionBouncer());
   }else if(step===3){
     fields([['daily','Daily email limit (1–25)','number'],['cap','Maximum follow-ups (0–5)','number']],'campaign',campaign);
     const zone=el('select'),label=el('label','Time zone');
