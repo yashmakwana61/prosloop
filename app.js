@@ -35,7 +35,7 @@ function screen() {
   const previous = selectedId;
   selectedId = lead?.[1] || null;
   const setup = /^setup(?:\/(company|campaign|prospects|review))?$/.test(destination);
-  const name = setup ? 'setup' : destination === 'company/mailboxes' ? 'company' : lead ? 'lead' : ['company','campaign','pipeline','onboard','billing','reports'].includes(destination)
+  const name = setup ? 'setup' : destination === 'company/mailboxes' ? 'company' : lead ? 'lead' : ['company','campaign','pipeline','onboard','billing','reports','campaigns','lists'].includes(destination)
     ? destination : state && !state.profile.company ? 'company' : 'pipeline';
   document.querySelectorAll('.workspace-main > section').forEach(s => s.hidden = s.id !== name);
   document.querySelectorAll('nav a').forEach(a => {
@@ -45,6 +45,8 @@ function screen() {
   if (state && name==='onboard') drawWelcome();
   if (state && name==='billing') drawBilling();
   if (state && name==='reports') drawReports();
+  if (state && name==='campaigns') drawCampaigns();
+  if (state && name==='lists') drawContactLists();
   if (state && setup) renderSetup();
   if (state && destination === 'company/mailboxes') $('#mailbox-panel').focus();
   if (state && selectedId && selectedId !== previous) {
@@ -382,6 +384,8 @@ function renderMailboxCards(boxes) {
 
 function render(keepLead = false) {
   renderAccount();
+  if (!$('#campaigns').hidden) drawCampaigns();
+  if (!$('#lists').hidden) drawContactLists();
   if (!$('#billing').hidden) drawBilling();
   $('#setup-entry').textContent = state.setup.started ? 'Resume setup' : 'Set up campaign';
   if (!$('#setup').hidden) renderSetup();
@@ -543,7 +547,27 @@ function renderBulk() {
   $('#bulk-select-visible').disabled = !visibleLeadIds.some(id => !bulkIds.has(id)) || bulkIds.size >= 100;
   $('#bulk-clear').disabled = !bulkIds.size;
   $('#bulk-apply').disabled = !bulkIds.size || !$('#bulk-action').value;
+  const list = $('#bulk-list');
+  const current = list.value;
+  list.replaceChildren(new Option('Choose list',''));
+  for (const record of state.contact_lists.lists) list.add(new Option(record.name,record.id));
+  if ([...list.options].some(option=>option.value===current)) list.value=current;
+  $('#bulk-list-add').disabled=!bulkIds.size||!list.value;
 }
+
+$('#pipeline-campaign').onchange=()=>{
+  bulkIds.clear();
+  pipelinePage=1;
+  renderPipeline(state.prospects,true);
+};
+$('#bulk-list').onchange=renderBulk;
+$('#bulk-list-add').onclick=async()=>{
+  if (await action('lists/save',{revision:state.contact_lists.revision,action:'add',
+    id:$('#bulk-list').value,prospect_ids:[...bulkIds]},'Contacts added to the list.')){
+    bulkIds.clear();
+    renderPipeline(state.prospects,true);
+  }
+};
 
 function selectLeadCheckbox(lead) {
   const input = el('input', undefined, 'bulk-check');
@@ -651,8 +675,14 @@ function renderPipeline(rows, force = false) {
   for (const id of bulkIds) if (!known.has(id)) bulkIds.delete(id);
   visibleLeadIds = [];
   const terms = searchControl.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const campaignControl = $('#pipeline-campaign');
+  const campaignFilter = campaignControl.value;
+  campaignControl.replaceChildren(new Option('All campaigns',''));
+  for(const campaign of state.campaigns)campaignControl.add(new Option(campaign.name,campaign.id));
+  if(state.campaigns.some(c=>c.id===campaignFilter))campaignControl.value=campaignFilter;
   const verification = verificationControl.value;
   rows = rows.filter(p => {
+    if (campaignControl.value && (p.campaign_id||'main') !== campaignControl.value) return false;
     if (!pipelineViews[pipelineFilter](p) || (verification !== 'all' && verificationKey(p) !== verification)) return false;
     const text = [p.name, p.company, p.role, p.email].join(' ').toLowerCase();
     return terms.every(term => text.includes(term));
@@ -691,6 +721,7 @@ function renderPipeline(rows, force = false) {
       clear.onclick = () => {
         searchControl.value = '';
         verificationControl.value = 'all';
+        campaignControl.value = '';
         setPipelineFilter('all');
         searchControl.focus();
       };

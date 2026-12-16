@@ -6,6 +6,7 @@ import integrations
 import onboarding
 import pipeline
 import reports
+import contact_lists
 
 
 SCOPES = {
@@ -35,6 +36,8 @@ ONBOARDING = {'type': 'object', 'additionalProperties': False, 'minProperties': 
                                       'items': {'type':'integer','minimum':0,'maximum':6}}}}
 TOOLS = [
     ('get_workspace_status', 'Read current campaign, available campaigns, safe mailbox status and setup revision. No credentials are returned.',
+     fields(), 'read_workspace', True),
+    ('get_campaign_overview', 'Read the workspace campaign dashboard and saved list membership.',
      fields(), 'read_workspace', True),
     ('get_daily_campaign_report', 'Read the latest scheduled campaign digest without sending messages.',
      fields(), 'read_workspace', True),
@@ -107,6 +110,8 @@ def mailbox(state, identifier):
 
 
 def dispatch(name, state, args):
+    if name == 'get_campaign_overview':
+        return {'campaigns':contact_lists.overview(state),'contact_lists':contact_lists.public(state)}
     if name == 'get_daily_campaign_report':
         return reports.public(state)
     if name in {'get_sending_diagnostics','get_mailbox_rotation_status'}:
