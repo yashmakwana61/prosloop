@@ -112,10 +112,10 @@ def dispatch(name, state, args):
                 and row.get('campaign_id','main') == campaign_id]
         queue = [view['queue_details'][row['id']] for row in rows if row['id'] in view['queue_details']]
         if name == 'get_mailbox_rotation_status':
-            boxes = [{**{key:box[key] for key in ('id','connected','paused','daily','used','last_sync','sync_issue')},
+            boxes = [{**{key:box[key] for key in ('id','connected','paused','daily','used','last_sync','sync_issue','effective_daily','limit_mode','health_check','next_attempt_at')},
                       'selected':box['id'] in settings['accounts'],
                       'eligible':box['id'] in settings['accounts'] and pipeline.available_sender(state,box['id']),
-                      'remaining_today':max(0,box['daily']-box['used']),
+                      'remaining_today':max(0,box['effective_daily']-box['used']),
                       'assigned_pending':sum(row['sender']==box['id'] for row in queue)}
                      for box in view['mailboxes']]
             return {'campaign_id':campaign_id,'mode':settings['mode'],'mailboxes':boxes}
@@ -128,7 +128,7 @@ def dispatch(name, state, args):
                 'delivery_and_usage':billing.email_reconciliation(state)}
     if name == 'get_workspace_status':
         view = app.public(state, include_setup=False)
-        safe_fields = ('id','email','name','kind','connected','paused','daily','sync_issue','last_sync')
+        safe_fields = ('id','email','name','kind','connected','paused','daily','sync_issue','last_sync','provider','effective_daily','limit_mode','health_check','next_attempt_at')
         return {'company':state['profile'], 'campaign':state['campaign'], 'campaigns':view['campaigns'],
                 'revision':campaign_setup.revision(state), 'live':app.LIVE,
                 'mailboxes':[{key:box[key] for key in safe_fields} for box in view['mailboxes']],

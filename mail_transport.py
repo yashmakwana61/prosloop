@@ -124,6 +124,21 @@ def validate(config):
             pass
 
 
+def mailbox_provider(box):
+    kind = box.get('kind', 'Gmail')
+    if kind in ('Gmail', 'Microsoft'):
+        return kind
+    sealed = box.get('tokens', {}).get('sealed')
+    if sealed:
+        try:
+            smtp = decrypt(sealed).get('smtp', '').rstrip('.').casefold()
+        except (ValueError, RuntimeError):
+            return 'Unknown'
+        if smtp == 'smtp.hostinger.com':
+            return 'Hostinger'
+    return 'Unknown'
+
+
 def connect(state,config,kind):
     email=config['email']
     billing.require_mailbox(state,email)

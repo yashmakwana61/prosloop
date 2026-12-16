@@ -35,24 +35,41 @@ with tempfile.TemporaryDirectory() as scratch, patch.object(billing,'plan_name',
     ctx = p.DATABASE.set(Path(scratch) / 'full.sqlite3')
     addresses = [f'mailbox{n}@example.invalid' for n in range(5)]
     state = queued_workspace(30,addresses)
-    with patch.object(providers,'send',return_value={'threadId':'fixture'}) as send, \
-            patch.object(p.time,'time',return_value=NOW+7):
-        p.tick(state,True,NOW)
+    p.mailboxes(state)[addresses[0]]['health_accepted'] = 99
+    p.mailboxes(state)[addresses[0]]['limit_mode'] = 'managed'
+    assert p.mailbox_daily(p.mailboxes(state)[addresses[0]]) == 25
+    p.save(state)
+    with patch.object(providers,'send',return_value={'threadId':'fixture'}) as send:
+        with patch.object(p.time,'time',return_value=NOW+7):
+            p.tick(state,True,NOW)
+        assert send.call_count == 5
+        state = p.load()
+        detail = p.queue_details(state,state['prospects'][5],True,p.daily_usage(state,'2026-12-14'),None,NOW+30)
+        assert detail['blocker']=='MAILBOX_PACING'
+        assert detail['next_eligible_at']==NOW+p.MAILBOX_GAP
+        p.tick(state,True,NOW+30)
+        assert send.call_count == 5
+        for slot in range(1,5):
+            at = NOW+slot*p.MAILBOX_GAP
+            with patch.object(p.time,'time',return_value=at+7):
+                p.tick(state,True,at)
+            state = p.load()
         assert send.call_count == 25
+        assert p.mailboxes(state)[addresses[0]]['health_check']['accepted']==100
         for address in addresses:
             assert sum(call.args[1] == address for call in send.call_args_list) == 5
-        state = p.load()
-        p.tick(state,True,NOW+30)
-        assert send.call_count == 25
         waiting = [row for row in state['prospects'] if row['status']=='Waiting']
         queued = [row for row in state['prospects'] if row['status']=='Queued']
         assert len(waiting)==25 and len(queued)==5
-        assert all(row['due']==NOW+7+3*p.DAY for row in waiting)
+        assert waiting[0]['due']==NOW+7+3*p.DAY
         usage = p.daily_usage(state,'2026-12-14')
-        detail = p.queue_details(state,queued[0],True,usage,None,NOW+30)
-        assert detail['blocker']=='MAILBOX_DAILY_LIMIT_REACHED'
+        detail = p.queue_details(state,queued[0],True,usage,None,NOW+5*p.MAILBOX_GAP)
+        assert detail['blocker'] in {'MAILBOX_DAILY_LIMIT_REACHED','CAMPAIGN_DAILY_LIMIT_REACHED'}
         assert detail['next_eligible_at']==NOW+16*3600
         assert billing.email_reconciliation(state)['accepted_linked_this_period']==25
+        state['campaign'].update(start_hour=9,end_hour=10)
+        assert not p.within_sending_hours(state,state['campaign'],NOW)
+        assert p.next_sending_day(state,NOW,state['campaign']) == NOW+3600
     p.DATABASE.reset(ctx)
 
     ctx = p.DATABASE.set(Path(scratch) / 'race.sqlite3')

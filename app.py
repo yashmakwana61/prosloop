@@ -50,7 +50,9 @@ def public(state, *, include_setup=True):
     return {**{key: state[key] for key in ('profile', 'campaign', 'prospects', 'sender', 'notice')},
             'draft_senders': {row['id']:p.draft_sender(state,row) for row in state['prospects'] if row['status']=='Draft'},
             'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
-                           'signature_image':box.get('signature_image',{}), 'kind':box.get('kind','Gmail'), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
+                           'effective_daily':p.mailbox_daily(box), 'limit_mode':box.get('limit_mode','custom'),
+                           'health_check':box.get('health_check'), 'next_attempt_at':p.next_mailbox_attempt(box) if box.get('last_attempt_at') else None,
+                           'signature_image':box.get('signature_image',{}), 'kind':box.get('kind','Gmail'), 'provider':mail_transport.mailbox_provider(box), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
                            'last_sync': box.get('last_sync'), 'sync_issue':box.get('sync_issue') or ('delayed' if box.get('error') else '')}
                           for key, box in boxes.items() if not box.get('removed')],
             **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
@@ -117,7 +119,7 @@ def change(state, path, data):
     elif path == '/api/profile':
         state['profile'] = campaign_setup.profile_values(data)
     elif path == '/api/campaign':
-        targeting = {key: state['campaign'][key] for key in providers.TARGET_FIELDS if key in state['campaign']}
+        targeting = {key: state['campaign'][key] for key in (*providers.TARGET_FIELDS, *campaign_setup.HOURS) if key in state['campaign']}
         state['campaign'] = campaign_setup.campaign_values({**targeting, **data})
     elif path == '/api/pipeline/bulk':
         ids = data.get('ids')
@@ -156,7 +158,10 @@ def change(state, path, data):
             'signature':data.get('signature',''), 'signature_html':data.get('signature_html',''),
             **({'signature_image':data['signature_image']} if 'signature_image' in data else {})
         })
-        boxes[key].update(name=name, **signature,
+        mode = data.get('limit_mode',boxes[key].get('limit_mode','custom'))
+        if mode not in {'managed','custom'}:
+            raise ValueError('Choose managed pacing or a custom mailbox limit.')
+        boxes[key].update(name=name, **signature,limit_mode=mode,
                           daily=bounded(data, 'daily', 1, 25), paused=data.get('paused') is True)
     elif path == '/api/sending':
         mode, accounts = data.get('mode'), data.get('accounts')
