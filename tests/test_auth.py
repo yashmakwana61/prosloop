@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory() as scratch:
     assert call('/api/state',email_cookie+'x')[0] == 401
 
     with patch.object(hosted.accounts,'apple_ready',return_value=True), patch.object(
-            hosted.accounts,'apple_identity',return_value='apple-sub') as verify:
+            hosted.accounts,'apple_identity',return_value={'subject':'apple-sub','email':'apple@example.com'}) as verify:
         challenge, query = begin('/login/apple')
         assert query['response_mode'] == ['form_post']
         assert call('/oauth/apple/callback',challenge,dict(code='mock',state='bad'))[0] == 400
