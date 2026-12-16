@@ -9,10 +9,12 @@ from contextlib import closing
 import accounts
 import contact_lists
 import os
+import time
+import billing
 import pipeline
 
 EXPORT_FIELDS = ('profile','campaign','campaign_slots','onboarding','sending','prospects',
-                 'contact_lists','daily_report','report_settings')
+                 'contact_lists','daily_report','report_settings','account_identity')
 CONTACT_FIELDS = ('id','campaign_id','name','company','email','role','signal','source','email_source',
                   'verification','status','due','sent','subject','draft','followup','followups',
                   'followup_delays','html_bodies','signature_enabled','reply','approved_sender',
@@ -59,6 +61,77 @@ def revoke_identity(root, workspace):
         matches = [(email,) for (email,) in db.execute('SELECT email FROM accounts')
                    if accounts.workspace('email',email) == workspace]
         db.executemany('DELETE FROM accounts WHERE email=?',matches)
+
+
+def record_identity(state, provider, email):
+    identity = state.setdefault('account_identity', {'provider':provider,'first_seen':int(time.time())})
+    if isinstance(email,str) and email:
+        identity['email'] = accounts.email_address(email)
+
+
+def user_activity(state, path, db=None, tables=()):
+    context = pipeline.DATABASE.set(path)
+    try:
+        has_ledger = db is not None and {'charges','meter'} <= tables and db.execute(
+            'SELECT 1 FROM meter WHERE id=1').fetchone()
+        plan = (billing.balance(state,db) if has_ledger else
+                {'name':billing.plan_name(state),'used':{},'status':None})
+        campaigns = contact_lists.overview(state) if state else []
+        return {'plan':plan['name'],'plan_status':plan['status'],'usage':plan['used'],
+                'campaigns':[{'name':row['name'],'status':row['status'],'counts':row['counts']} for row in campaigns]}
+    finally:
+        pipeline.DATABASE.reset(context)
+
+
+def user_page(root, page, query):
+    if not 1 <= page <= 100000 or len(query) > 200:
+        raise ValueError('Enter a valid page or search term.')
+    users = {}
+    with accounts.database(root) as db:
+        for email, created, pending in db.execute('SELECT email,created,pending_token FROM accounts'):
+            identity = accounts.workspace('email',email)
+            users[identity] = {'email':email,'provider':'Email','signed_up_at':created,
+                               'identity_status':'Email pending' if pending is not None else 'Verified'}
+    for path in root.glob('*.sqlite3'):
+        if re.fullmatch('[0-9a-f]{64}',path.stem):
+            users.setdefault(path.stem, {'email':'','provider':'','identity_status':'Legacy identity'})
+    matched = []
+    query = query.strip().casefold()
+    for identifier,identity in users.items():
+        path = root / (identifier + '.sqlite3')
+        if pipeline.deleted(path):
+            continue
+        state = {}
+        if path.exists():
+            with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5)) as db:
+                tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                row = db.execute('SELECT data FROM workspace WHERE id=1').fetchone() if 'workspace' in tables else None
+                state = json.loads(row[0]) if row else {}
+                observed = state.get('account_identity',{})
+                if observed and not identity.get('signed_up_at'):
+                    identity = {'email':observed.get('email',''),'provider':observed.get('provider',''),
+                                'first_sign_in_at':observed.get('first_seen'),'identity_status':'Verified sign-in'}
+                company = state.get('profile',{}).get('company','')
+                if query not in ' '.join([identity['email'],identity['provider'],company]).casefold():
+                    continue
+        else:
+            company = ''
+            if query not in ' '.join([identity['email'],identity['provider']]).casefold():
+                continue
+        matched.append(({**identity,'workspace':company,'id':identifier[:12]}, path,state))
+    matched.sort(key=lambda item:(-(item[0].get('signed_up_at') or item[0].get('first_sign_in_at') or 0),item[0]['id']))
+    records = []
+    for identity,path,state in matched[(page-1)*25:page*25]:
+        if path.is_file():
+            with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5)) as db:
+                tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                if 'workspace_deleted' in tables:
+                    continue
+                activity = user_activity(state,path,db,tables)
+        else:
+            activity = user_activity(state,path)
+        records.append({**identity,**activity})
+    return {'page':page,'page_size':25,'total':len(matched),'users':records}
 
 
 def aggregate(root):

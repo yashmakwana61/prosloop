@@ -190,6 +190,8 @@ class Hosted(app.Handler):
                 context = pipeline.DATABASE.set(ROOT / (workspace + '.sqlite3'))
                 try:
                     local = pipeline.load()
+                    if not connect:
+                        workspace_data.record_identity(local,'Google',identity['email'])
                     if gmail_granted:
                         pipeline.connect_mailbox(local, sender, dict(token, expires=time.time() + token['expires_in']))
                         local['notice'] = 'Gmail connected.'
@@ -225,13 +227,15 @@ class Hosted(app.Handler):
             state, _, nonce = self.cookie_value('__Host-loop-apple').partition('~')
             if not nonce or not hmac.compare_digest(state, fields.get('state', '')):
                 raise ValueError('The Apple sign-in request expired.')
-            subject = accounts.apple_identity(fields['code'], nonce, APPLE_REDIRECT)
-            identity = accounts.workspace('apple', subject)
+            apple = accounts.apple_identity(fields['code'], nonce, APPLE_REDIRECT)
+            identity = accounts.workspace('apple', apple['subject'])
             path = ROOT / (identity + '.sqlite3')
             with app.workspace_lock(path):
                 context = pipeline.DATABASE.set(path)
                 try:
-                    pipeline.save(pipeline.load())
+                    state = pipeline.load()
+                    workspace_data.record_identity(state,'Apple',apple['email'])
+                    pipeline.save(state)
                 finally:
                     pipeline.DATABASE.reset(context)
             self.redirect('/workspace#company', '__Host-loop-session', identity, 86400 * 7)
@@ -358,11 +362,19 @@ class Hosted(app.Handler):
                     result = workspace_data.export(pipeline.load())
                 return self.respond(200,result,extra={'Content-Disposition':'attachment; filename="prosloop-workspace.json"'})
             return self.private(download)
-        if url.path == '/api/admin/overview':
+        if url.path in {'/api/admin/overview','/api/admin/users'}:
             identity = self.cookie_value('__Host-loop-session')
             if not workspace_data.is_admin(identity) or pipeline.deleted(ROOT / (identity + '.sqlite3')):
                 return self.respond(403,{'error':'Administrator access required.'})
-            return self.respond(200,workspace_data.aggregate(ROOT))
+            if url.path.endswith('/overview'):
+                return self.respond(200,workspace_data.aggregate(ROOT))
+            params = parse_qs(url.query)
+            try:
+                page = int(params.get('page',['1'])[0])
+                result = workspace_data.user_page(ROOT,page,params.get('query',[''])[0])
+            except ValueError as error:
+                return self.respond(400,{'error':str(error)})
+            return self.respond(200,result)
         if url.path == '/api/calendly':
             return self.private(self.calendly_settings)
         params = parse_qs(url.query)

@@ -15,6 +15,8 @@ os.environ.update(SALES_ORIGIN='https://loop.precisefect.com',LOOP_SESSION_KEY='
 import hosted
 import pipeline
 import providers
+import workspace_data
+import billing
 
 
 with tempfile.TemporaryDirectory() as directory, patch.object(providers,'send') as send:
@@ -46,6 +48,9 @@ with tempfile.TemporaryDirectory() as directory, patch.object(providers,'send') 
             pipeline.add(state,[dict(email=identity[0]+'@example.invalid',name='Fixture lead',company='Fixture',
                                      role='Owner',signal='',demo=False,verification='valid')])
             state['prospects'][0]['status']='Opted out'
+            if identity == owner:
+                workspace_data.record_identity(state,'Google','admin@example.invalid')
+                billing.spend(state,'verification')
             pipeline.save(state)
         finally:
             pipeline.DATABASE.reset(c)
@@ -61,6 +66,20 @@ with tempfile.TemporaryDirectory() as directory, patch.object(providers,'send') 
         summary=json.loads(body)
         assert status==200 and summary['users']==2 and summary['contacts']==2
         assert b'example.invalid' not in body
+        assert call('/api/admin/users',other)[0]==403
+        status,body,_=call('/api/admin/users?query=admin',owner)
+        assert status==200
+        result=json.loads(body)
+        assert result['total']==1
+        user=result['users'][0]
+        assert user['email']=='admin@example.invalid' and user['first_sign_in_at']
+        assert user['plan']=='Free' and user['usage']['verification']==1
+        assert user['campaigns'][0]['counts']['prospects']==1
+        assert b'fixture-secret' not in body and b'sender@example.invalid' not in body
+        status,body,_=call('/api/admin/users',owner)
+        assert status==200 and json.loads(body)['total']==2
+        assert json.loads(body)['users'][1]['identity_status']=='Legacy identity'
+        assert call('/api/admin/users?page=0',owner)[0]==400
     identifier=exported['prospects'][0]['id']
     assert call('/api/data/delete-contacts',owner,{'prospect_ids':[identifier]})[0]==400
     assert call('/api/data/delete-contacts',owner,{'prospect_ids':[identifier],'confirm':'DELETE CONTACTS'})[0]==200

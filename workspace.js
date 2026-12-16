@@ -634,5 +634,60 @@ async function drawAdmin(){
     const list=el('dl');
     for(const [label,value] of metrics)list.append(el('dt',label),el('dd',String(value)));
     panel.append(el('p','Counts cover currently retained workspace records and recorded usage.'),list);
+    const roster=el('section',undefined,'panel');
+    roster.append(el('h2','Users and workspaces'));
+    panel.append(roster);
+    drawAdminUsers(roster);
   }catch(error){panel.append(el('p',error.message));}
+}
+
+function drawAdminUsers(root){
+  const form=el('form',undefined,'actions');
+  const field=inputRow('Search email, provider, or company','user_search','','search');
+  field.lastChild.maxLength=200;
+  form.append(field,el('button','Search'));
+  const results=el('div');
+  results.setAttribute('aria-live','polite');
+  root.append(form,results);
+  form.onsubmit=event=>{event.preventDefault();loadPage(1);};
+
+  async function loadPage(page){
+    results.replaceChildren(el('p','Loading accounts…','hint'));
+    const params=new URLSearchParams({page,query:field.lastChild.value});
+    try{
+      const response=await fetch('/api/admin/users?'+params);
+      const result=await response.json();
+      if(!response.ok)throw new Error(result.error||'Unable to load accounts.');
+      const table=el('table');
+      const head=table.createTHead().insertRow();
+      for(const name of ['Account','Signup or first recorded sign-in','Plan','Usage in current billing periods','Campaign activity']){
+        const cell=el('th',name);cell.scope='col';head.append(cell);
+      }
+      const body=table.createTBody();
+      for(const user of result.users){
+        const row=body.insertRow();
+        row.insertCell().append(el('strong',user.email||user.workspace||'Legacy workspace '+user.id),
+          el('p',[user.workspace,user.provider,user.identity_status].filter(Boolean).join(' · '),'hint'));
+        const timestamp=user.signed_up_at||user.first_sign_in_at;
+        row.insertCell().textContent=timestamp ? when(timestamp)+' · '+(user.signed_up_at?'Signup':'Sign-in recorded') : 'Unavailable';
+        row.insertCell().textContent=[user.plan,user.plan_status].filter(Boolean).join(' · ');
+        const usage=user.usage;
+        row.insertCell().textContent=[(usage.emails||0)+' email attempts',(usage.verification||0)+' verifications',
+          (usage.research||0)+' research credits',(usage.ai||0)+' AI drafts'].join(' · ');
+        const campaignCell=row.insertCell();
+        for(const campaign of user.campaigns){
+          campaignCell.append(el('p',campaign.name+' · '+campaign.status+' · '+(campaign.counts.accepted||0)+
+            ' accepted · '+(campaign.counts.Queued||0)+' queued · '+(campaign.counts.Waiting||0)+' waiting'));
+        }
+      }
+      const controls=el('div',undefined,'actions');
+      const prev=control('Previous users',()=>loadPage(page-1));
+      const next=control('Next users',()=>loadPage(page+1));
+      prev.disabled=page<=1;next.disabled=page*result.page_size>=result.total;
+      controls.append(prev,el('span',result.total+' accounts · Page '+page,'hint'),next);
+      const wrapper=el('div',undefined,'table-scroll');wrapper.append(table);
+      results.replaceChildren(controls,result.users.length?wrapper:el('p','No accounts match this search.'));
+    }catch(error){results.replaceChildren(el('p',error.message));}
+  }
+  loadPage(1);
 }

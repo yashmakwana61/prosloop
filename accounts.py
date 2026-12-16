@@ -149,6 +149,8 @@ def apple_identity(code, nonce, redirect):
                               algorithms=['RS256'], options={'require': ['exp', 'iat', 'sub', 'nonce']})
         if not hmac.compare_digest(identity['nonce'], nonce):
             raise ValueError('Apple nonce did not match.')
-        return identity['sub']
+        address = identity.get('email')
+        verified = identity.get('email_verified') in (True,'true')
+        return {'subject':identity['sub'],'email':address if verified and isinstance(address,str) else ''}
     except (jwt.InvalidTokenError, StopIteration, TypeError):
         raise ValueError('Apple identity could not be verified.') from None
