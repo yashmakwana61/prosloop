@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory() as scratch:
 
     def google(route, cookie='', with_gmail=False):
         challenge, query = begin(route, cookie)
-        assert ('gmail.readonly' in query['scope'][0]) == with_gmail
+        assert 'gmail.readonly' not in query['scope'][0]
+        assert ('gmail.send' in query['scope'][0]) == with_gmail
         token=dict(scope=query['scope'][0], refresh_token='mock', access_token='mock', expires_in=3600)
         email = 'google@example.com'
         with patch.object(hosted.providers, 'exchange', return_value=token), patch.object(
@@ -48,7 +49,7 @@ with tempfile.TemporaryDirectory() as scratch:
                 hosted.providers,'gmail',return_value={'emailAddress':email}) as gmail:
             status,_,headers=call('/oauth/callback?' + urlencode(dict(state=query['state'][0],code='mock')),
                                   '; '.join(filter(None,[challenge,cookie])))
-            assert gmail.called == with_gmail
+            assert not gmail.called
         assert status == 303
         assert 'HttpOnly' in headers['Set-Cookie'] and 'Secure' in headers['Set-Cookie']
         return headers['Set-Cookie'].split(';')[0]

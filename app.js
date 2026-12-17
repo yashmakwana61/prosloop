@@ -291,7 +291,10 @@ function renderMailboxCards(boxes) {
     identity.append(el('strong', box.name || box.email), el('small', box.name ? box.email : box.kind));
     summary.append(identity, el('span', mailboxStatus(box), 'pill ' + (box.connected && !box.paused ? 'booked' : 'review')));
     card.append(summary, el('p', `${box.used} of ${box.effective_daily ?? box.daily} sends used today`, 'hint'));
-    card.append(el('p', box.last_sync ? 'Last inbox sync: ' + displayTime(box.last_sync) : 'No successful inbox sync yet.', 'hint'));
+    if (box.send_only) card.append(el('p', box.gmail_reconnect ?
+      'Remove the previous ProsLoop grant in your Google Account, then reconnect for Gmail send-only access.' :
+      'Gmail sends the initial email only. Review replies and bounces in Gmail.', 'hint'));
+    else card.append(el('p', box.last_sync ? 'Last inbox sync: ' + displayTime(box.last_sync) : 'No successful inbox sync yet.', 'hint'));
     if (box.sync_issue === 'delayed') {
       card.append(el('p','Sending is paused until inbox sync succeeds. ProsLoop retries automatically.','hint'));
     }
@@ -1352,15 +1355,7 @@ function prospectDetail(p) {
     const pending = p.pending_send;
     activity.append(el('p', pending ? 'Sending is paused while you check the original message.' :
       'This older send has no stored message ID. Check the sending mailbox manually.'));
-    if (pending) {
-      const check = el('button', 'Check Gmail for original', 'secondary');
-      check.type = 'button';
-      check.onclick = () => action('reconcile', {id:p.id}, 'Delivery checked.');
-      activity.append(check);
-      if (pending.not_found_at) {
-        activity.append(el('p', 'The original message was not found. Check the provider before treating it as failed.', 'hint'));
-      }
-    }
+    if (pending) activity.append(el('p','Check the message in your mail provider before taking further action.','hint'));
   }
   const form = el('form');
   form.addEventListener('submit', event => event.preventDefault());
@@ -1434,7 +1429,9 @@ function prospectDetail(p) {
         const draft = payload();
         list.replaceChildren();
         blockers.replaceChildren();
-        for (const [index,body] of [draft.draft,...draft.followups].entries()) {
+        const scheduled = mailbox?.send_only && !p.demo ? [draft.draft] : [draft.draft,...draft.followups];
+        if (mailbox?.send_only && !p.demo) list.append(el('li','Gmail send-only queues the initial email. Replies and bounces are reviewed in Gmail.'));
+        for (const [index,body] of scheduled.entries()) {
           const row = el('li');
           const step = el('div');
           step.append(el('strong',index ? 'Follow-up ' + index : 'Initial email'),
@@ -1448,12 +1445,12 @@ function prospectDetail(p) {
           list.append(row);
         }
         if (form.hasAttribute('data-edited')) blocker('Save draft changes before authorizing.');
-        if (!draft.subject.trim() || [draft.draft,...draft.followups].some(body => !body.trim())) {
+        if (!draft.subject.trim() || scheduled.some(body => !body.trim())) {
           const edit = el('button','Open composer','secondary');
           edit.type = 'button'; edit.onclick = () => activate('compose',true);
           blocker('Complete the subject and message for each step.', edit);
         }
-        if (draft.followups.length > Number(cap)) blocker('Reduce the number of follow-ups to fit the campaign cap.');
+        if (!mailbox?.send_only && draft.followups.length > Number(cap)) blocker('Reduce the number of follow-ups to fit the campaign cap.');
         if (!p.demo && !state.live) blocker('This workspace is in draft mode.');
         if (!p.demo && !draft.expected_sender) {
           const link = el('a','Manage mailboxes'); link.href = '#company/mailboxes';
@@ -1675,6 +1672,7 @@ function renderSetup() {
       details.append(el('summary', prospect.name + ' · ' + prospect.email + ' — ' + prospect.subject));
       details.append(el('p', 'From ' + (prospect.sender_email || 'No eligible mailbox') +
         (prospect.sender_daily ? ' · ' + prospect.sender_daily + ' emails per day' : '')));
+      if (prospect.send_only) details.append(el('p','Gmail send-only queues the initial email.','hint'));
       prospect.messages.forEach((message, index) => {
         const heading = index ? 'Follow-up · ' + prospect.delays[index - 1] + ' days after previous email' : 'First email';
         const formatted = prospect.formatted?.[index];

@@ -18,7 +18,7 @@ def queued_workspace(count, emails):
                'profile':'Automation','market':'Founders'})
     app.change(state,'/api/campaign',{'geo':'UK','count':5,'cap':1,'daily':25})
     for email in emails:
-        p.connect_mailbox(state,email,{'access_token':'fixture'})['daily'] = 5
+        p.connect_mailbox(state,email,{'access_token':'fixture'}).update(daily=5,kind='Microsoft')
     if len(emails)>1:
         app.change(state,'/api/sending',{'mode':'rotate','accounts':emails})
     p.add(state,[dict(email=f'lead{n}@example.invalid',name=f'Lead {n}',company='Example',

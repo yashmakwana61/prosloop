@@ -55,7 +55,8 @@ def public(state, *, include_setup=True):
             'mailboxes': [{'id': key, **{field: box[field] for field in ('email', 'name', 'signature', 'signature_html', 'daily', 'paused')},
                            'effective_daily':p.mailbox_daily(box), 'limit_mode':box.get('limit_mode','custom'),
                            'health_check':box.get('health_check'), 'next_attempt_at':p.next_mailbox_attempt(box) if box.get('last_attempt_at') else None,
-                           'signature_image':box.get('signature_image',{}), 'kind':box.get('kind','Gmail'), 'provider':mail_transport.mailbox_provider(box), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not box.get('error'), 'used': usage.get(key, 0),
+                           'signature_image':box.get('signature_image',{}), 'kind':box.get('kind','Gmail'), 'send_only':p.send_only(box),
+                           'gmail_reconnect':p.gmail_reconnect_required(box), 'provider':mail_transport.mailbox_provider(box), 'included':billing.mailbox_allowed(state,key), 'connected': bool(box.get('tokens')) and not p.gmail_reconnect_required(box) and not box.get('error'), 'used': usage.get(key, 0),
                            'last_sync': box.get('last_sync'), 'sync_issue':box.get('sync_issue') or ('delayed' if box.get('error') else '')}
                           for key, box in boxes.items() if not box.get('removed')],
             **({'setup': campaign_setup.review(state, LIVE)} if include_setup else {}),
@@ -304,9 +305,9 @@ class Handler(BaseHTTPRequestHandler):
                 state['oauth'] = ''
                 try:
                     token = providers.exchange(code=params['code'][0], redirect_uri=REDIRECT, grant_type='authorization_code')
-                    if not set(providers.SCOPES).issubset(token.get('scope', '').split()) or not token.get('refresh_token'):
-                        raise ValueError('Allow both Gmail permissions and offline access.')
-                    sender = providers.gmail(token['access_token'], 'profile')['emailAddress']
+                    if not providers.gmail_send_granted(token.get('scope')) or not token.get('refresh_token'):
+                        raise ValueError('Allow Gmail sending and offline access. Revoke older Gmail inbox access before reconnecting.')
+                    sender = providers.verified_email(token['access_token'])
                     if mailbox_hint and mailbox_hint[0] and mailbox_hint[0] != sender.lower():
                         raise ValueError('Choose the same Gmail address to reconnect this mailbox.')
                     p.connect_mailbox(state, sender, dict(token, expires=time.time() + token['expires_in']))
@@ -314,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as error:
                     state['notice'] = str(error)
                 except (KeyError, RuntimeError):
-                    state['notice'] = 'Gmail could not be connected. Check your OAuth setup and grant both permissions.'
+                    state['notice'] = 'Gmail could not be connected. Check your OAuth setup and allow Gmail sending.'
                 p.save(state)
             return self.respond(303, location='/')
         self.respond(404, {'error': 'Page not found.'})
@@ -479,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
                     state['oauth'] = [reference, time.time(), mailbox]
                     p.save(state)
                     query = dict(client_id=os.environ['GOOGLE_CLIENT_ID'], redirect_uri=REDIRECT,
-                                           scope=' '.join(providers.SCOPES), state=reference, access_type='offline',
+                                           scope=' '.join([*providers.IDENTITY_SCOPES,*providers.SCOPES]), state=reference, access_type='offline',
                                            prompt='consent select_account', response_type='code')
                     if mailbox:
                         query['login_hint'] = mailbox

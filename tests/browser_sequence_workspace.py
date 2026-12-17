@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     lead = state['prospects'][0]
     lead.update(subject='A question for {{company}}', draft='Hello {{first_name}}\nNext paragraph',
                 followups=['Quick follow-up'], followup_delays=[3])
-    pipeline.connect_mailbox(state,'test@example.org',{'access_token':'fixture'})
+    pipeline.connect_mailbox(state,'test@example.org',{'access_token':'fixture','scope':'https://www.googleapis.com/auth/gmail.send'})
     pipeline.save(state)
     for index in range(1, 65):
         pipeline.add(state, [dict(name=f'Prospect {index:02}', email=f'lead{index}@example.org',
@@ -91,9 +91,8 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     review = page.locator('#send-review')
     assert review.get_by_role('button', name='Authorize sending', exact=True).is_disabled()
     review.get_by_text('Save draft changes before authorizing.').wait_for()
-    review.get_by_role('button', name='Preview follow-up 1').click()
-    dialog.get_by_text('Quick follow-up', exact=True).wait_for()
-    dialog.get_by_role('button', name='Close', exact=True).click()
+    review.get_by_text('Gmail send-only queues the initial email.', exact=False).wait_for()
+    assert review.get_by_role('button', name='Preview follow-up 1').count() == 0
     page.get_by_role('button', name='Save draft', exact=True).click()
     page.get_by_text('Draft saved.', exact=True).wait_for()
     assert '<style>' in pipeline.load()['prospects'][0]['html_bodies'][0]
