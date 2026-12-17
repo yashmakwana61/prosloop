@@ -175,9 +175,18 @@ def selected_mailbox(state, assignments=()):
     return min(eligible, key=lambda key: assigned[key] / mailbox_daily(boxes[key]))
 
 
+def send_only(box):
+    return bool(box) and box.get('kind','Gmail') == 'Gmail'
+
+
+def gmail_reconnect_required(box):
+    tokens = box.get('tokens',{})
+    return send_only(box) and bool(tokens) and not providers.gmail_send_granted(tokens.get('scope'))
+
+
 def available_sender(state, key):
     box = mailboxes(state).get(key, {})
-    return (bool(box.get('tokens')) and billing.mailbox_allowed(state, key)
+    return (bool(box.get('tokens')) and not gmail_reconnect_required(box) and billing.mailbox_allowed(state, key)
             and not any(box.get(flag) for flag in ('paused', 'error', 'removed', 'sync_issue')))
 
 
@@ -450,6 +459,12 @@ def queue(state, p, data, live, now, *, sender_override=None):
         billing.require_mailbox(state,sender_key)
         billing.allowance(state,'emails')
     mailbox = mailboxes(state).get(sender_key, {})
+    if gmail_reconnect_required(mailbox) and (not p['demo'] or p.get('demo_original') is False):
+        raise ValueError('Reconnect Gmail for send-only access.')
+    initial_only = send_only(mailbox) and not p.get('demo_original', p['demo'])
+    if initial_only:
+        data = dict(data,followup='',followups=[],delays=[],html_bodies=(data.get('html_bodies') or [])[:1] or None,
+                    signature_enabled=(data.get('signature_enabled') or [True])[:1])
     subject, first, followup = (str(data.get(key, '')).strip() for key in ('subject', 'draft', 'followup'))
     if not subject or '\n' in subject or '\r' in subject or not first or (state['campaign']['cap'] and not followup and data.get('followups') is None):
         raise ValueError('Enter a subject and both messages before authorizing the sequence.')
@@ -540,10 +555,14 @@ def get_token(state, mailbox):
     if 'sealed' in mailbox['tokens']:
         return mail_transport.token(state,mailbox)
     token = mailbox['tokens']
+    if gmail_reconnect_required(mailbox):
+        raise providers.ProviderError('oauth2.googleapis.com',400,'invalid_grant')
     if token.get('expires', 0) <= time.time() + 60:
         if not token.get('refresh_token'):
             raise providers.ProviderError('oauth2.googleapis.com', 400, 'invalid_grant')
         refreshed = providers.exchange(refresh_token=token['refresh_token'], grant_type='refresh_token')
+        if 'scope' in refreshed and not providers.gmail_send_granted(refreshed['scope']):
+            raise providers.ProviderError('oauth2.googleapis.com',400,'invalid_grant')
         token.update(refreshed, expires=time.time() + refreshed['expires_in'])
         save(state)
     return token['access_token']
@@ -610,7 +629,8 @@ def complete_send(state, prospect, message_id, sent_at, thread=None):
         if event['id'] == message_id:
             event.update(outcome='accepted',accepted_at=sent_at,provider_id=thread)
             break
-    if prospect['sent'] - 1 >= min(prospect['cap'], campaign_for(state,prospect)['cap']):
+    if (not prospect['demo'] and send_only(mailboxes(state).get(prospect.get('approved_sender','').lower(), {}))
+            or prospect['sent'] - 1 >= min(prospect['cap'], campaign_for(state,prospect)['cap'])):
         apply_reply(prospect, 'Cap reached')
     save(state)
 
@@ -622,58 +642,11 @@ def reconcile_send(state, prospect, retry=False):
     box = mailboxes(state).get(prospect['approved_sender'].lower())
     if not box or not box.get('tokens'):
         raise ValueError('Reconnect the original sending mailbox before checking delivery.')
-    now = time.time()
-    if retry:
-        raise ValueError('ProsLoop cannot retry an uncertain delivery. Confirm the outcome with your mailbox provider.')
-    token = get_token(state, box)
-    if isinstance(token,dict):
-        raise ValueError('Delivery is uncertain. Check your SMTP logs manually. Automatic retry is disabled to avoid duplicates.')
-    match = providers.find_sent_message(token, pending['id'], box['email'], prospect['email'])
-    if match:
-        sent_at = int(match.get('internalDate') or pending['at'] * 1000) / 1000
-        complete_send(state, prospect, pending['id'], sent_at, match['threadId'])
-        prospect['reply'] = ''
-        state['notice'] = 'Original email found in Gmail. Delivery recorded without resending.'
-    else:
-        pending.setdefault('not_found_at', now)
-        state['notice'] = 'The original email was not found in Gmail. Sending remains paused for this lead.'
+    raise ValueError('Check the original message with your mail provider. ProsLoop cannot retry an uncertain delivery.')
 
 
 def sync(state, token, sender):
-    if isinstance(token,dict):
-        return mail_transport.sync(state,token,sender)
-    for p in state['prospects']:
-        if (not p.get('thread') or p.get('approved_sender', '').lower() != sender.lower()
-                or p['status'] in {'Opted out', 'Rejected', 'Bounced'}):
-            continue
-        for message_id, reply, bounce in providers.replies(token, p, sender):
-            apply_reply(p, classify(reply, bounce), reply)
-            p['seen'].append(message_id)
-            save(state)
-        if p['status'] in READY | {'Reply to review', 'Cap reached', 'Meeting booked'} and time.time() - p['first_sent'] < 30 * DAY:
-            # Delivery failures and fresh replies can sometimes arrive outside the original thread.
-            recipient = p['email']
-            query = (f'{{from:({recipient}) from:mailer-daemon from:postmaster}} '
-                     f'after:{int(p["first_sent"])}')
-            from urllib.parse import urlencode
-            page = ''
-            while True:
-                results = providers.gmail(token, 'messages?' + urlencode({'q': query, 'pageToken': page}))
-                for result in results.get('messages', []):
-                    if result['id'] in p['seen'] or result['threadId'] == p['thread']:
-                        continue
-                    msg = providers.gmail(token, 'messages/' + result['id'] + '?format=full')
-                    payload = msg.get('payload', {})
-                    h = providers.headers(msg)
-                    reply = providers.body_text(payload) or msg.get('snippet', '')
-                    bounce = bool(re.search(r'mailer-daemon|postmaster', h.get('from', ''), re.I))
-                    if not bounce or recipient in (reply + ' ' + msg.get('snippet', '')).lower():
-                        apply_reply(p, classify(reply, bounce), reply)
-                    p['seen'].append(result['id'])
-                    save(state)
-                page = results.get('nextPageToken')
-                if not page:
-                    break
+    return mail_transport.sync(state,token,sender)
 
 
 def campaign_allowed(state, key):
@@ -754,6 +727,8 @@ def sending_blocker(state, prospect, live, counts, attempts, credits, now):
             return 'Campaign paused by your plan'
         key = prospect.get('approved_sender', '').lower()
         box = mailboxes(state).get(key, {})
+        if gmail_reconnect_required(box):
+            return 'Reconnect Gmail for send-only access'
         if not box.get('tokens') or box.get('sync_issue') == 'reauthorize':
             return 'Reconnect sending mailbox'
         if box.get('sync_issue') == 'configuration':
@@ -785,6 +760,7 @@ BLOCK_CODES = {
     'Live sending is disabled':'LIVE_DISABLED',
     'Campaign paused by your plan':'CAMPAIGN_PAUSED',
     'Reconnect sending mailbox':'MAILBOX_DISCONNECTED',
+    'Reconnect Gmail for send-only access':'GMAIL_RECONNECT_REQUIRED',
     'Mailbox authorization setup needs attention':'MAILBOX_AUTH_CONFIGURATION',
     'Inbox sync delayed · retrying automatically':'MAILBOX_SYNC_DELAYED',
     'Sending mailbox paused':'MAILBOX_PAUSED',
@@ -854,8 +830,9 @@ def tick(state, live=False, now=None):
             continue
         try:
             token = get_token(state, box)
-            sync(state, token, box['email'])
-            box['last_sync'] = time.time()
+            if not send_only(box):
+                sync(state, token, box['email'])
+                box['last_sync'] = time.time()
             if box.get('error'):
                 box['error'] = False
                 box.pop('sync_issue', None)
@@ -883,7 +860,9 @@ def tick(state, live=False, now=None):
         campaign=campaign_for(state,p)
         if not p['demo'] and not campaign_allowed(state,campaign_id):
             continue
-        if p['sent'] and p['sent'] - 1 >= min(p['cap'], campaign['cap']):
+        sender_box = boxes.get(p.get('approved_sender','').lower(),{})
+        if p['sent'] and ((not p['demo'] and send_only(sender_box)) or
+                         p['sent'] - 1 >= min(p['cap'], campaign['cap'])):
             apply_reply(p, 'Cap reached')
             save(state)
             continue

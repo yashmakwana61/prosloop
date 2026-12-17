@@ -98,6 +98,8 @@ with tempfile.TemporaryDirectory() as scratch:
         state['profile'] = {'booking':'https://example.invalid/book'}
         first = p.connect_mailbox(state, 'first@example.invalid', {'access_token':'mail-one','expires':now+7200})
         second = p.connect_mailbox(state, 'second@example.invalid', {'access_token':'mail-two','expires':now+7200})
+        first['kind'] = second['kind'] = 'Microsoft'
+        first['tokens']['sealed'] = second['tokens']['sealed'] = 'fixture' 
         first.update(name='Pilot Sender', signature='Pilot Team', signature_html='<p><em>Pilot Team</em></p>', daily=1)
         first['signature_image'] = p.signature_image_values({'url':'https://example.org/logo.png','alt':'Pilot & Team'})
         for url in ('http://example.org/logo.png','data:image/png;base64,eA==','https://user@example.org/logo.png',
@@ -122,7 +124,7 @@ with tempfile.TemporaryDirectory() as scratch:
         assert '<img' not in sample['html_bodies'][1] and '<img' not in sample['draft']
         cleaned = p.clean_email_bodies(sample['html_bodies'],2,allow_signature_images=True)
         assert '<img' in cleaned[0] and '<img' not in p.clean_email_bodies(sample['html_bodies'],2)[0]
-        with patch.object(providers, 'send') as unexpected_send:
+        with patch.object(providers, 'send') as unexpected_send, patch.object(p,'get_token',return_value={'mock':True}):
             pending = p.load()
             row = pending['prospects'][0]
             p.queue(pending, row, message(), True, now)
@@ -137,7 +139,7 @@ with tempfile.TemporaryDirectory() as scratch:
             assert 'Reconnect' in p.sending_blocker(pending, row, True, {}, 0, 100, now)
             assert not unexpected_send.called
         p.save(state)
-        with patch.object(providers, 'send', return_value={'threadId':'test-thread'}) as send:
+        with patch.object(providers, 'send', return_value={'threadId':'test-thread'}) as send, patch.object(p,'get_token',return_value={'mock':True}):
             status, result = call('/api/test-send', dict(message(), id=lead['id'], mailbox=first['email'],
                 html_bodies=message()['html_bodies'][:1], signature_enabled=[True],
                 to='external@example.invalid'), authorized)
@@ -155,34 +157,17 @@ with tempfile.TemporaryDirectory() as scratch:
         p.queue(state, booking_lead, message(), True, now + 300)
         assert lead['approved_sender'] != booking_lead['approved_sender']
         p.save(state)
-        with patch.object(providers, 'send', side_effect=RuntimeError('timeout')), patch.object(providers, 'gmail'):
+        with patch.object(providers, 'send', side_effect=RuntimeError('timeout')), patch.object(p, 'sync'), patch.object(p,'get_token',return_value={'mock':True}):
             p.tick(state, True, now)
         lead = p.load()['prospects'][0]
         pending = lead['pending_send']
         assert lead['status'] == 'Delivery needs review' and pending['id']
         assert call('/api/state', headers=private)[1]['scheduler_at'] is not None
 
-        with patch.object(providers, 'find_sent_message', return_value=None), patch.object(providers, 'send') as send:
-            assert call('/api/reconcile', {'id':lead['id']}, authorized)[0] == 200
+        with patch.object(providers, 'send') as send:
+            assert call('/api/reconcile', {'id':lead['id']}, authorized)[0] == 400
             assert call('/api/reconcile', {'id':lead['id'], 'retry':True}, authorized)[0] == 400
             assert not send.called and p.load()['prospects'][0]['status'] == 'Delivery needs review'
-        with patch.object(providers, 'find_sent_message', return_value={
-                'threadId':'original-thread', 'internalDate':str(int(now * 1000))}), patch.object(providers, 'send') as send:
-            assert call('/api/reconcile', {'id':lead['id']}, authorized)[0] == 200
-            restored_lead = p.load()['prospects'][0]
-            assert restored_lead['last_message'] == pending['id'] and restored_lead['sent'] == 1
-            assert restored_lead['thread'] == 'original-thread' and not send.called
-        retry_state = p.load()
-        held = retry_state['prospects'][0]
-        held.update(status='Delivery needs review', due=None,
-                    pending_send={'id':'<retry@pilot.invalid>', 'at':now-600, 'not_found_at':now-300})
-        p.save(retry_state)
-        with patch.object(providers, 'find_sent_message', return_value=None), patch.object(providers, 'send') as send:
-            assert call('/api/reconcile', {'id':lead['id'], 'retry':True}, authorized)[0] == 400
-            unresolved = p.load()['prospects'][0]
-            assert unresolved['status'] == 'Delivery needs review'
-            assert unresolved['approved_sender'] == first['email']
-            assert unresolved['pending_send']['id'] == '<retry@pilot.invalid>' and not send.called
 
         status, setup = call('/api/calendly', {}, authorized)
         assert status == 200 and setup['url'].endswith(workspace)

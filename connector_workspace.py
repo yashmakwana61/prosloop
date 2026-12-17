@@ -63,7 +63,7 @@ TOOLS = [
      fields(revision=REVISION, prospect_ids=IDS), 'manage_pipeline', False),
     ('record_prospect_outcomes', 'Confirm selected prospects and exact outcome. These outcomes stop scheduled follow-ups.',
      fields(prospect_ids=IDS, outcome={'type':'string','enum':OUTCOMES}), 'manage_pipeline', False),
-    ('check_uncertain_delivery', 'Check the original sending mailbox for an uncertain delivery. Does not retry or send.',
+    ('check_uncertain_delivery', 'Read the manual verification requirement for an uncertain delivery. Does not access Gmail inboxes or retry.',
      fields(prospect_id=TEXT), 'manage_pipeline', False),
     ('verify_prospect_mailbox', 'Verify one draft lead mailbox after user approval. A paid check may consume one verification credit.',
      fields(prospect_id=TEXT), 'verify_mailboxes', False),
@@ -138,7 +138,7 @@ def dispatch(name, state, args):
                 'delivery_and_usage':billing.email_reconciliation(state)}
     if name == 'get_workspace_status':
         view = app.public(state, include_setup=False)
-        safe_fields = ('id','email','name','kind','connected','paused','daily','sync_issue','last_sync','provider','effective_daily','limit_mode','health_check','next_attempt_at')
+        safe_fields = ('id','email','name','kind','send_only','gmail_reconnect','connected','paused','daily','sync_issue','last_sync','provider','effective_daily','limit_mode','health_check','next_attempt_at')
         return {'company':state['profile'], 'campaign':state['campaign'], 'campaigns':view['campaigns'],
                 'revision':campaign_setup.revision(state), 'live':app.LIVE,
                 'bouncer':view['bouncer'],

@@ -64,11 +64,11 @@ In Google Cloud, enable the Gmail API and create a **Web application** OAuth cli
 
 LeadEngine researches publicly listed work addresses. The requested count is an upper bound. Review each contact and its source before importing. Use the Bouncer verification integration separately before authorizing live sending.
 
-For a real sequence, restart with `SALES_LIVE=1`, connect your account, expand a verified prospect, and explicitly authorize the displayed initial email and follow-up. Only that mailbox can deliver the sequence. Gmail sends threaded follow-ups. For a live delivery check, use a verified business mailbox you control or whose owner explicitly agreed to receive the check.
+For a real sequence, restart with `SALES_LIVE=1`, connect your account, expand a verified prospect, and explicitly authorize the displayed initial email and follow-up. Only that mailbox can deliver the sequence. Supported Microsoft and SMTP/IMAP mailboxes send threaded follow-ups. For a live delivery check, use a verified business mailbox you control or whose owner explicitly agreed to receive the check.
 
 ## Replies and booking
 
-The scheduler checks Gmail before a due send, about every 30 seconds while the app is running. It recognizes common opt-out, rejection, delivery failure, and explicit booking signals. Other replies pause the sequence for review. If Gmail sync fails for a mailbox, that scheduler pass skips sends from that mailbox. Opt-out, rejection, bounce, booking, and the cap cancel pending messages when recorded. The same email is kept in the pipeline after it stops, preventing repeat enrollment. A Gmail delivery with an uncertain result is held for review to avoid sending duplicates.
+Microsoft and supported SMTP/IMAP connections check the mailbox for replies before sending. Gmail connections use send-only OAuth and queue only the initial email. Earlier Gmail grants require revocation and reconnection. In-flight Gmail follow-ups stop when the scheduler processes them. Existing records stay available for review.
 
 A calendar link click alone does not confirm a booking. The app recognizes explicit prospect replies and supports manual confirmation in the pipeline. For automatic confirmation from a booking provider, use an adapter that validates the provider's event, then posts the confirmed attendee email to `POST /webhooks/booking`. The request body is `{"event":"booking.confirmed","email":"attendee@company.com"}`. Send `X-Booking-Timestamp` as Unix seconds and `X-Booking-Signature` as lower-case hex HMAC-SHA256 over the timestamp, a period, and the exact body bytes. The receiver matches the attendee to an existing real prospect and accepts timestamps within five minutes. No provider-specific adapter is bundled.
 
@@ -145,10 +145,10 @@ The hosted home page is the public ProsLoop landing page. Use /workspace to reac
 ## Production pilot
 
 - Start with live outreach disabled. In a draft lead, open **Preview email** and choose **Send test to my mailbox**. Confirm the displayed address. Tests go to the selected connected Gmail address, use the current step and signature, add a [Test] subject prefix, and stay out of the sequence. Each mailbox has five test attempts per UTC day.
-- When a send is uncertain, open the lead's **Activity** and choose **Check Gmail for original**. The scheduler persists the RFC Message-ID before asking Gmail to send. Finding a matching message records delivery without sending again. An absent search result cannot establish rejection. ProsLoop keeps the send on hold for manual investigation. Older held sends without a stored ID require manual review.
+- For uncertain delivery, check the original Message-ID in your mail provider. ProsLoop keeps the step on hold to prevent duplicate sends.
 - Use **Pipeline** for the last scheduler check and oldest overdue message, and **Settings → Mailboxes** for the last successful inbox sync. Point an uptime monitor at **/healthz**. It returns HTTP 503 when the hosted scheduler has gone three minutes without a completed check. Hosted worker logs report failures and sustained overdue outreach without contact details.
 - For automatic booking confirmation, use **Settings → Calendly → Set up Calendly**. Create a Calendly webhook subscription for **invitee.created** using the displayed webhook URL and signing key. Keep the key private. The hosted app validates the signature and timestamp, deduplicates deliveries, and stops future outreach for matching booked leads. Calendar cancellations do not restart sequences. The previous local signed booking relay remains separate.
-- Keep one hosted scheduler process per data volume. Configure production Gmail OAuth and verify test-mailbox delivery before enabling live outreach. Use two owned Gmail mailboxes to verify sender assignment, reply suppression, and disconnect/reconnect. Confirm a Calendly booking on the configured account before relying on automatic booking in the pilot.
+- Keep one hosted scheduler process per data volume. Configure production Gmail OAuth and verify test-mailbox delivery before enabling live outreach. Use owned test mailboxes to verify Gmail sender assignment and reconnect behavior, and reply suppression on Microsoft or SMTP/IMAP. Confirm a Calendly booking on the configured account before relying on automatic booking in the pilot.
 
 ### SQLite backup and restore drill
 
@@ -268,3 +268,7 @@ Hosted workspace owners can download JSON or request full workspace deletion in 
 Set `LOOP_ADMIN_WORKSPACES` to a comma-separated set of explicitly approved workspace IDs to expose **Admin**. The read-only dashboard aggregates represented users, retained workspaces, campaign activity, and usage. It does not list individual users, contacts, messages, or secrets. Historical OAuth identities with no retained workspace cannot be counted.
 
 Authorized administrators can search the Users and workspaces table by account email, provider, or company. The table shows email signup time when recorded and the first recorded social sign-in separately. Historical social accounts appear with workspace details until they sign in again. Usage uses each account's current billing periods. Campaign totals reflect retained records. Credentials, message bodies, recipient addresses, and payment identifiers are excluded from the admin roster.
+
+### Google OAuth send-only migration
+
+Deploy the send-only release before changing the submitted scopes. Remove restricted scopes in Google Cloud, revoke older grants in Google Account permissions, and reconnect Gmail with email identity and gmail.send. Inventory historical Gmail data and confirm the required handling with Google's verification team. ProsLoop preserves existing workspace records. Update the verification demo to show send-only authorization and manual handling of replies.

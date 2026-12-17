@@ -24,7 +24,7 @@ import reports
 import workspace_data
 
 ROOT = Path(os.getenv('LOOP_DATA', '/data'))
-SCOPES = ['openid', 'email', *providers.SCOPES]
+SCOPES = [*providers.IDENTITY_SCOPES, *providers.SCOPES]
 AUTH = 'https://accounts.google.com/o/oauth2/v2/auth'
 USERINFO = 'https://openidconnect.googleapis.com/v1/userinfo'
 APPLE_REDIRECT = app.ORIGIN + '/oauth/apple/callback'
@@ -178,12 +178,10 @@ class Hosted(app.Handler):
                 raise ValueError('Google identity could not be verified.')
             if not connect:
                 workspace = accounts.workspace('google', identity['sub'])
-            gmail_granted = (purpose != 'signin' and set(providers.SCOPES).issubset(token.get('scope', '').split())
+            gmail_granted = (purpose != 'signin' and providers.gmail_send_granted(token.get('scope'))
                              and bool(token.get('refresh_token')))
             if gmail_granted:
-                sender = providers.gmail(token['access_token'], 'profile')['emailAddress']
-                if identity['email'].lower() != sender.lower():
-                    raise ValueError('Gmail identity could not be verified.')
+                sender = identity['email']
                 if mailbox_hint and bytes.fromhex(mailbox_hint).decode() != sender.lower():
                     return self.respond(400, login_page('Choose the same Gmail address to reconnect this mailbox.'), 'text/html; charset=utf-8')
             with app.workspace_lock(ROOT / (workspace + '.sqlite3')):

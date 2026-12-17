@@ -4,14 +4,16 @@ import json
 import os
 import re
 from email.message import EmailMessage
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/'
 TOKEN = 'https://oauth2.googleapis.com/token'
-SCOPES = ['https://www.googleapis.com/auth/gmail.' + name for name in ('readonly', 'send')]
+SCOPES = ['https://www.googleapis.com/auth/gmail.send']
+USERINFO = 'https://openidconnect.googleapis.com/v1/userinfo'
+IDENTITY_SCOPES = ['openid', 'email']
 
 
 class ProviderError(RuntimeError):
@@ -54,6 +56,21 @@ def exchange(**params):
                                client_secret=os.environ['GOOGLE_CLIENT_SECRET'], **params), form=True)[1]
 
 
+def gmail_send_granted(scopes):
+    granted = set(scopes.split()) if isinstance(scopes,str) else set()
+    return set(SCOPES) <= granted and not any(
+        scope == 'https://mail.google.com/' or
+        scope.startswith('https://www.googleapis.com/auth/gmail.') and scope not in SCOPES
+        for scope in granted)
+
+
+def verified_email(token):
+    _, identity = request(USERINFO,headers={'Authorization':'Bearer '+token})
+    if identity.get('email_verified') is not True or not identity.get('email'):
+        raise ValueError('Google could not verify the sending address.')
+    return identity['email']
+
+
 def gmail(token, path, data=None):
     return request(GMAIL + path, data, {'Authorization': 'Bearer ' + token})[1]
 
@@ -89,39 +106,3 @@ def send(token, sender, prospect, subject, body, message_id, *, html_body=None, 
         payload['threadId'] = prospect['thread']
     return gmail(token, 'messages/send', payload)
 
-
-def headers(message):
-    return {h['name'].lower(): h['value'] for h in message.get('payload', {}).get('headers', [])}
-
-
-def find_sent_message(token, message_id, sender, recipient):
-    query = urlencode({'q': 'in:sent rfc822msgid:' + message_id.strip('<>'), 'maxResults': 10})
-    for candidate in gmail(token, 'messages?' + query).get('messages', []):
-        message = gmail(token, 'messages/' + candidate['id'] + '?format=metadata')
-        details = headers(message)
-        if ('SENT' in message.get('labelIds', []) and details.get('message-id') == message_id
-                and parseaddr(details.get('from', ''))[1].lower() == sender.lower()
-                and parseaddr(details.get('to', ''))[1].lower() == recipient.lower()):
-            return message
-    return None
-
-
-def body_text(part):
-    if part.get('mimeType') == 'text/plain':
-        value = part.get('body', {}).get('data', '')
-        return base64.urlsafe_b64decode(value + '=' * (-len(value) % 4)).decode(errors='replace')
-    return '\n'.join(filter(None, map(body_text, part.get('parts', []))))
-
-
-def replies(token, prospect, sender):
-    thread = gmail(token, 'threads/' + prospect['thread'] + '?format=full')
-    for msg in thread.get('messages', []):
-        h = headers(msg)
-        source = parseaddr(h.get('from', ''))[1].lower()
-        if msg['id'] in prospect['seen'] or source == sender.lower() or 'SENT' in msg.get('labelIds', []):
-            continue
-        bounce = bool(re.search(r'mailer-daemon|postmaster', source, re.I)) or h.get('content-type', '').lower().startswith('multipart/report')
-        if source == prospect['email'] or bounce:
-            payload = msg.get('payload', {})
-            text = body_text(payload) or msg.get('snippet', '')
-            yield msg['id'], text, bounce

@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright
     lead = state['prospects'][0]
     lead.update(subject='A question for {{company}}', draft='Hello {{first_name}}\nNext paragraph',
                 followups=['Quick follow-up'], followup_delays=[3])
-    pipeline.connect_mailbox(state,'test@example.org',{'access_token':'fixture'})
+    pipeline.connect_mailbox(state,'test@example.org',{'access_token':'fixture','scope':'https://www.googleapis.com/auth/gmail.send'})
     pipeline.save(state)
     for index in range(1, 65):
         pipeline.add(state, [dict(name=f'Prospect {index:02}', email=f'lead{index}@example.org',

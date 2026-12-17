@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as scratch:
         assert not send.called
         mailbox = pipeline.connect_mailbox(state, 'sender@example.invalid',
                   {'access_token': 'mock-token', 'expires': time.time() + 3600})
-        mailbox.update(signature='Test signature', daily=2)
+        mailbox.update(signature='Test signature', daily=2, kind='Microsoft')
         reviewed = campaign_setup.review(state, True)
         assert reviewed['sender']['email'] == 'sender@example.invalid'
         assert 'Test signature' in reviewed['prospects'][0]['messages'][0]
@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory() as scratch:
         senders = ['first@example.org','second@example.org']
         for number, sender in enumerate(senders):
             box = pipeline.connect_mailbox(state,sender,{'refresh_token':'fake'})
-            box.update(daily=5,signature=f'Signature {number}')
+            box.update(daily=5,signature=f'Signature {number}',kind='Microsoft')
         app.change(state,'/api/sending',{'mode':'rotate','accounts':senders})
         pipeline.add(state,[dict(email=f'lead{n}@example.org',name=f'Lead {n}',company='Example',
                                 role='Founder',signal='',verification='valid',demo=False) for n in range(4)])

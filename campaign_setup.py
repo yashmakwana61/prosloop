@@ -69,7 +69,8 @@ def stamp(value):
 def revision(state):
     return stamp([state['profile'], state['campaign'], pipeline.sending_settings(state),
                   state.get('setup', {}),state.get('onboarding',{}),state.get('campaign_id','main'),[(k,b.get('name'),b.get('signature'),b.get('signature_html'),b.get('signature_image'),b.get('removed'),b.get('daily'),
-                               b.get('paused'), b.get('limit_mode','custom'), bool(b.get('tokens')), bool(b.get('error')))
+                               b.get('paused'), b.get('limit_mode','custom'), bool(b.get('tokens')), bool(b.get('error')),
+                               pipeline.gmail_reconnect_required(b))
                                for k,b in state.get('mailboxes',{}).items()]])
 
 
@@ -128,7 +129,7 @@ def review(state, live):
     key = pipeline.selected_mailbox(state) if rotate else sender(state)
     mailbox = pipeline.mailboxes(state).get(key, {})
     import billing
-    connected = bool(billing.mailbox_allowed(state,key) and mailbox.get('tokens') and not mailbox.get('error') and not mailbox.get('paused'))
+    connected = pipeline.available_sender(state,key)
     errors = {'company': [], 'campaign': [], 'prospects': []}
     for field, label in PROFILE.items():
         if field != 'booking' and not state['profile'].get(field):
@@ -164,7 +165,7 @@ def review(state, live):
         if row.get('verification') != 'valid':
             errors['prospects'].append(f'Verify the email address for {row["name"]}.')
         try:
-            sample = dict(row, demo=True)
+            sample = dict(row, demo=True, demo_original=row['demo'])
             pipeline.queue(state, sample, payload, False, 0, sender_override=assigned)
             messages = [sample['draft'], *sample['followups']]
             subject = sample['subject']
@@ -177,7 +178,7 @@ def review(state, live):
                           'verification': row.get('verification'), 'subject': subject, 'messages': messages,
                           'formatted': formatted, 'delays': payload['delays'],
                           'sender': assigned, 'sender_email':assigned_box.get('email',''),
-                          'sender_name':assigned_box.get('name',''), 'sender_daily':pipeline.mailbox_daily(assigned_box) if assigned_box else None})
+                          'sender_name':assigned_box.get('name',''), 'send_only':pipeline.send_only(assigned_box), 'sender_daily':pipeline.mailbox_daily(assigned_box) if assigned_box else None})
     sending = {'id': key, 'email': mailbox.get('email', ''), 'name': mailbox.get('name', ''), 'mode': 'rotate' if rotate else 'single',
                'connected': connected, 'daily': pipeline.mailbox_daily(mailbox) if mailbox else None}
     result = {'revision': revision(state), 'started': 'setup' in state, 'selected': selected,

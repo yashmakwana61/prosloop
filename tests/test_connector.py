@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory() as scratch:
     context = pipeline.DATABASE.set(hosted.ROOT / (settings_workspace + '.sqlite3'))
     try:
         settings = pipeline.load()
-        box = pipeline.connect_mailbox(settings,'sender@example.org',{'refresh_token':'mock'})
+        box = pipeline.connect_mailbox(settings,'sender@example.org',{'refresh_token':'mock','scope':' '.join(hosted.providers.SCOPES)})
         box.update(signature='Old signature',signature_html='<p>Old signature</p>',daily=4)
         pipeline.save(settings)
     finally:
